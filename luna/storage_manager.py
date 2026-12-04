@@ -22,8 +22,7 @@ _ROOT_CACHE: Dict[tuple, str] = {}
 # Windows refuses these names (with or without an extension) in any directory.
 _RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
+    *(f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"),
 }
 
 CATEGORY_MAP = {

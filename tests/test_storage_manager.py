@@ -53,6 +53,16 @@ class TestStorageManager(unittest.TestCase):
         normal = "Podcast-Episode_(1080p)_v2"
         self.assertEqual(storage_manager.sanitize_name(normal), normal)
 
+    def test_sanitize_name_escapes_superscript_windows_devices(self):
+        for prefix in ("com", "LPT"):
+            for digit in "¹²³":
+                for extension in ("", ".mp4"):
+                    name = f"{prefix}{digit}{extension}"
+                    with self.subTest(name=name):
+                        self.assertEqual(storage_manager.sanitize_name(name), f"_{name}")
+
+        self.assertEqual(storage_manager.sanitize_name("COM⁴.mp4"), "COM⁴.mp4")
+
     def test_format_media_filename(self):
         """Test formatting of media filenames."""
         # Without prefix
