@@ -3,14 +3,19 @@
 # THIRD_PARTY_NOTICES.md for the upstream notice.
 
 """End-to-end orchestrator: fast partial/full yt-dlp, json3/Whisper transcription, hybrid ranking, GPU rendering."""
+import json
+import os
 import subprocess
 import threading
 from typing import Callable, Dict, List, Optional, Tuple
 
+from .chat_replay import fetch_kick_chat, fetch_youtube_live_chat, is_kick_url
 from .clipper import crop_highlights_local
-from .config import llm_provider
+from .config import llm_provider, mediashare_ocr_mode, stream_signals_enabled
 from .downloader import (
     ActiveLivestreamError,
+    _existing_download,
+    _is_under_output_dir,
     _extract_youtube_video_id,
     _load_download_info_sidecar,
     _resolve_local_path,
@@ -21,9 +26,11 @@ from .downloader import (
     probe_youtube_metadata,
     reset_last_download_info,
     shared_video_cache_dir,
+    source_cache_id,
 )
 from .highlights import get_highlights
 from .llm import call_llm
+from .signals import ChatMessage, build_stream_signals
 from .transcriber import fetch_native_transcript_only, speech_to_text_unavailable_reason, transcribe_local
 
 
@@ -127,6 +134,76 @@ def _attach_partial_sections(top: List[Dict], sections: List[Dict]) -> Tuple[Lis
     return enriched, True
 
 
+def _is_finished_stream(info: Dict, is_kick: bool) -> bool:
+    """A VOD of a livestream: chat replay, donations and mediashare exist only there."""
+    if is_kick:
+        return True
+    return str((info or {}).get("live_status") or "").strip().lower() == "was_live"
+
+
+def _load_chat_cache(path: str) -> Optional[List[ChatMessage]]:
+    """Kick chat history saved by an earlier job on the same VOD, or None."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            rows = json.load(fh)
+        return [ChatMessage(**row) for row in rows if isinstance(row, dict)]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_chat_cache(path: str, messages: List[ChatMessage]) -> None:
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump([vars(m) for m in messages], fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"[pipeline/signals] could not cache chat replay: {exc}", flush=True)
+
+
+class _ChatFetch:
+    """Fetch the chat replay in the background while the transcript is being made."""
+
+    def __init__(self, url: str, info: Dict, is_kick: bool, out_dir: str, cancel_event: Optional[threading.Event]):
+        self.messages: List[ChatMessage] = []
+        self._thread = threading.Thread(
+            target=self._run, args=(url, dict(info or {}), is_kick, out_dir, cancel_event), daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, url, info, is_kick, out_dir, cancel_event) -> None:
+        try:
+            if is_kick:
+                cache_id = source_cache_id(url) or str(info.get("id") or "")
+                cache_path = os.path.join(out_dir, f"chat_{cache_id}.kick_chat.json") if cache_id else ""
+                cached = _load_chat_cache(cache_path)
+                if cached is not None:
+                    self.messages = cached
+                    return
+                self.messages = fetch_kick_chat(
+                    str(info.get("channel_id") or ""),
+                    float(info.get("timestamp") or 0.0),
+                    float(info.get("duration") or 0.0),
+                    cancel_check=(cancel_event.is_set if cancel_event is not None else None),
+                )
+                if self.messages and cache_path:
+                    _save_chat_cache(cache_path, self.messages)
+            else:
+                self.messages = fetch_youtube_live_chat(
+                    url, out_dir, video_id=str(info.get("id") or "") or None, cancel_event=cancel_event
+                )
+        except Exception as exc:
+            print(f"[pipeline/signals] chat replay skipped: {exc}", flush=True)
+            self.messages = []
+
+    def result(self, timeout: float = 600.0) -> List[ChatMessage]:
+        self._thread.join(timeout)
+        return self.messages if not self._thread.is_alive() else []
+
+
 def generate_shorts(
     youtube_url: str,
     num_clips: int = 3,
@@ -164,9 +241,26 @@ def generate_shorts(
     vid = _extract_youtube_video_id(youtube_url)
     local_src = _resolve_local_path(youtube_url)
     is_remote_yt = bool(vid) and not local_src
+    is_kick = (not local_src) and is_kick_url(youtube_url)
     needs_duration_precheck = int(num_clips) > CUSTOM_CLIPS_LONG_VIDEO_THRESHOLD
+    signals_on = stream_signals_enabled()
+    chat_fetch: Optional[_ChatFetch] = None
+    # Chat replay and stream audio go to the shared cache next to the source video,
+    # so running the same video again reuses them instead of starting over.
+    signal_cache_dir = (
+        shared_video_cache_dir() if (out_dir is None or _is_under_output_dir(out_dir)) else out_dir
+    )
 
-    if is_remote_yt and (fast_mode or needs_duration_precheck):
+    if is_kick:
+        # Kick has no captions or heatmap; the probe gives the channel id and start time the chat history needs.
+        try:
+            meta_info = probe_youtube_metadata(youtube_url)
+        except ActiveLivestreamError:
+            raise
+        except Exception as meta_err:
+            print(f"[pipeline/kick] metadata probe failed ({meta_err})", flush=True)
+            meta_info = {}
+    elif is_remote_yt and (fast_mode or needs_duration_precheck):
         cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid) if vid else None
         if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
             meta_info = cached_meta
@@ -186,7 +280,20 @@ def generate_shorts(
             pre_dur = _probe_local_media_duration(local_src)
         validate_clip_count_for_duration(num_clips, pre_dur)
 
-    use_partial_flow = bool(fast_mode and is_remote_yt and dur_meta >= FAST_PARTIAL_MIN_DURATION_S)
+    use_partial_flow = bool(fast_mode and (is_remote_yt or is_kick) and dur_meta >= FAST_PARTIAL_MIN_DURATION_S)
+    if use_partial_flow:
+        # A previous job already downloaded the whole video: cut from it instead of
+        # fetching sections again over the network.
+        cache_id = source_cache_id(youtube_url)
+        cached_full = cache_id and _existing_download(
+            shared_video_cache_dir(), cache_id, _resolve_source_download_fmt(download_format, aspect_ratio)
+        )
+        if cached_full:
+            print(f"[pipeline/fast] full video already cached, skipping section downloads: {cached_full}", flush=True)
+            use_partial_flow = False
+    is_stream = signals_on and _is_finished_stream(meta_info, is_kick)
+    if is_stream and meta_info:
+        chat_fetch = _ChatFetch(youtube_url, meta_info, is_kick, signal_cache_dir, cancel_event)
     if on_status:
         on_status("workflow_partial" if use_partial_flow else "workflow_full")
 
@@ -195,7 +302,7 @@ def generate_shorts(
             raise RuntimeError("CANCELLED_BY_USER")
         if on_status:
             on_status("checking_transcript")
-        transcript = fetch_native_transcript_only(
+        transcript = None if is_kick else fetch_native_transcript_only(
             youtube_url, out_dir=out_dir, language=language, on_status=None
         )
         has_native_subs = bool(transcript and transcript.get("segments"))
@@ -211,18 +318,24 @@ def generate_shorts(
                     "No YouTube captions found for this video. Switch Transcription provider in Settings "
                     "to Auto (YouTube Captions First), Local Whisper, or a cloud speech-to-text provider."
                 )
+        has_heatmap = bool(meta_info.get("heatmap"))
+        effective_zero_api = bool(zero_api) or (zero_api is None and llm_provider() == "local")
+        need_audio = (
+            (not has_native_subs)
+            or (effective_zero_api and not has_heatmap and dur_meta <= 1800.0)
+            # Streams: shouting and laughter are a signal of their own, whatever the length.
+            or is_stream
+        )
+        if not has_native_subs:
             # Fail before downloading audio that nothing installed or configured can transcribe.
             unavailable = speech_to_text_unavailable_reason()
             if unavailable:
                 raise RuntimeError(unavailable)
-        has_heatmap = bool(meta_info.get("heatmap"))
-        effective_zero_api = bool(zero_api) or (zero_api is None and llm_provider() == "local")
-        need_audio = (not has_native_subs) or (effective_zero_api and not has_heatmap and dur_meta <= 1800.0)
         if need_audio:
             if on_status:
                 on_status("extracting_audio")
             try:
-                audio_path = download_audio_only(youtube_url, out_dir=out_dir, progress_hook=progress_hook)
+                audio_path = download_audio_only(youtube_url, out_dir=signal_cache_dir, progress_hook=progress_hook)
             except ActiveLivestreamError:
                 raise
             except Exception as aud_err:
@@ -260,6 +373,10 @@ def generate_shorts(
 
     info = get_last_download_info() or meta_info
     heatmap = info.get("heatmap") or meta_info.get("heatmap") or []
+
+    if signals_on and chat_fetch is None and not local_src and _is_finished_stream(info, is_kick):
+        is_stream = True
+        chat_fetch = _ChatFetch(youtube_url, {**meta_info, **info}, is_kick, signal_cache_dir, cancel_event)
 
     if needs_duration_precheck:
         resolved_dur = float(
@@ -316,6 +433,36 @@ def generate_shorts(
     analysis_media = audio_path or source_path
     if analysis_media:
         hl_kwargs["media_path"] = analysis_media
+
+    stream_signals = None
+    if signals_on:
+        # Transcript donation cues work on any video; chat, audio and OCR only on finished streams.
+        if on_status:
+            on_status("reading_stream_signals")
+        # build_stream_signals logs a hint when OCR is wanted but RapidOCR is not installed.
+        use_ocr = bool(is_stream and source_path and mediashare_ocr_mode() != "off")
+        chat_messages = chat_fetch.result() if chat_fetch is not None else []
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CANCELLED_BY_USER")
+        try:
+            stream_signals = build_stream_signals(
+                duration=float(info.get("duration") or meta_info.get("duration") or transcript.get("duration") or 0.0),
+                segments=transcript.get("segments") or [],
+                chat_messages=chat_messages,
+                media_path=analysis_media if is_stream else None,
+                video_path=source_path if use_ocr else None,
+                use_ocr=use_ocr,
+                use_audio=is_stream,
+                cancel_check=(cancel_event.is_set if cancel_event is not None else None),
+            )
+        except Exception as sig_err:
+            print(f"[pipeline/signals] stream signals skipped: {sig_err}", flush=True)
+            stream_signals = None
+        if stream_signals is not None and stream_signals.has_any():
+            print(f"[pipeline/signals] {stream_signals.summary()}", flush=True)
+            hl_kwargs["signals"] = stream_signals
+        if on_status:
+            on_status("ranking_highlights")
 
     highlights_result = get_highlights(
         transcript,
@@ -457,4 +604,5 @@ def generate_shorts(
         "hook_5s": False,
         "burn_captions": bool(burn_captions),
         "heatmap": heatmap,
+        "stream_signals": stream_signals.summary() if stream_signals is not None and stream_signals.has_any() else None,
     }

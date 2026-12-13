@@ -223,6 +223,29 @@ def _extract_youtube_video_id(source: str) -> Optional[str]:
     return None
 
 
+_KICK_VOD_ID_RE = re.compile(
+    r"/videos/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.IGNORECASE
+)
+
+
+def source_cache_id(source: str) -> Optional[str]:
+    """Id that names a source's cached files: the YouTube id, or a Kick VOD's UUID.
+
+    yt-dlp names downloads ``source_%(id)s``; knowing the id from the URL lets a
+    repeat job find them without asking the network first.
+    """
+    yt_id = _extract_youtube_video_id(source)
+    if yt_id:
+        return yt_id
+    parsed = urlparse(source)
+    host = (parsed.hostname or "").lower()
+    if host == "kick.com" or host.endswith(".kick.com"):
+        match = _KICK_VOD_ID_RE.search(parsed.path or "")
+        if match:
+            return match.group(1).lower()
+    return None
+
+
 def _resolve_local_path(source: str) -> Optional[str]:
     """Return a local filesystem path if the input already points at one."""
     parsed = urlparse(source)
@@ -384,6 +407,12 @@ def _populate_download_info(info: Dict) -> Dict:
         "chapters": _extract_chapters(info),
         "categories": [str(c).strip() for c in (info.get("categories") or [])[:5] if str(c).strip()],
         "subtitle_tracks": _extract_subtitle_tracks(info),
+        # Stream signals need to know whether this was a livestream and, for Kick,
+        # which channel and wall-clock start time to ask the chat history for.
+        "live_status": str(info.get("live_status") or ("was_live" if info.get("was_live") else "")),
+        "extractor_key": str(info.get("extractor_key") or ""),
+        "channel_id": str(info.get("channel_id") or ""),
+        "timestamp": info.get("timestamp") or info.get("release_timestamp") or 0,
     }
     with _LAST_DOWNLOAD_INFO_LOCK:
         _LAST_DOWNLOAD_INFO = populated
@@ -501,11 +530,11 @@ def raise_if_active_livestream(info: Optional[Dict]) -> None:
     live_status = str((info or {}).get("live_status") or "").strip().lower()
     if live_status == "is_upcoming":
         raise ActiveLivestreamError(
-            "This YouTube livestream or premiere has not started yet. "
+            "This livestream or premiere has not started yet. "
             "Wait until it finishes, then try again."
         )
     raise ActiveLivestreamError(
-        "This YouTube livestream is still in progress. "
+        "This livestream is still in progress. "
         "Wait until the stream finishes before downloading or clipping."
     )
 
@@ -545,7 +574,7 @@ def download_youtube_local(
     download_dir = shared_video_cache_dir() if use_shared_cache else raw_out_dir
     os.makedirs(download_dir, exist_ok=True)
 
-    video_id = _extract_youtube_video_id(video_url)
+    video_id = source_cache_id(video_url)
     if video_id:
         cached = _existing_download(download_dir, video_id, fmt)
         if not cached and download_dir != raw_out_dir and os.path.isdir(raw_out_dir):
@@ -668,7 +697,7 @@ def download_audio_only(
         out_dir = "output"
     os.makedirs(out_dir, exist_ok=True)
 
-    video_id = _extract_youtube_video_id(video_url)
+    video_id = source_cache_id(video_url)
     if video_id:
         for ext in (".m4a", ".webm", ".opus", ".ogg", ".mp3", ".mp4"):
             cand = os.path.join(out_dir, f"source_{video_id}_audio{ext}")
@@ -679,8 +708,15 @@ def download_audio_only(
         if cached_vid:
             return cached_vid
 
+    host = (urlparse(video_url).hostname or "").lower()
+    # Kick's HLS variants all carry video; the smallest one is the cheapest way to get the audio.
+    audio_format = (
+        "bestaudio/worst"
+        if host == "kick.com" or host.endswith(".kick.com")
+        else "bestaudio[format_note*=original]/bestaudio/best"
+    )
     ydl_opts = {
-        "format": "bestaudio[format_note*=original]/bestaudio/best",
+        "format": audio_format,
         "format_sort": CLIPPER_FORMAT_SORT,
         "outtmpl": os.path.join(out_dir, "source_%(id)s_audio.%(ext)s"),
         "quiet": True,
