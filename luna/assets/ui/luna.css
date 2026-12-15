@@ -7729,3 +7729,15 @@ html[data-theme="light"] :is(input, textarea, select):-webkit-autofill:active {
   -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
   background-color: transparent !important;
 }
+
+/* Monochrome platform logos: TikTok ships white, Threads ships black; flip them to stay visible on each theme. */
+html[data-theme="light"] img[src*="tiktok-logo"],
+html:not([data-theme="light"]) img[src*="threads-logo"] {
+  filter: invert(1);
+}
+
+/* Text selection on the light theme. The body's Tailwind selection:text-white made selected text
+   (e.g. the pre-selected workspace name) white on near-white, so it vanished. A soft ink tint keeps
+   it readable without a hard black block (selection corners cannot be rounded). */
+html[data-theme="light"] ::selection,
+html[data-theme="light"] *::selection {

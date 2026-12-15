@@ -31,6 +31,8 @@ CATEGORY_MAP = {
     "instagram_video": "03-Instagram-Reels",
     "tiktok_video": "04-TikTok-Clean",
     "youtube_audio": "05-Audio-MP3",
+    "pinterest_video": "06-Pinterest",
+    "threads_media": "07-Threads",
 }
 
 ACTION_CATEGORY_MAP = {
@@ -55,6 +57,12 @@ ACTION_CATEGORY_MAP = {
     "mp3": "05-Audio-MP3",
     "audio_mp3": "05-Audio-MP3",
     "youtube_audio": "05-Audio-MP3",
+    "type_pin_video": "06-Pinterest",
+    "pin_video": "06-Pinterest",
+    "pinterest_video": "06-Pinterest",
+    "type_th_media": "07-Threads",
+    "th_media": "07-Threads",
+    "threads_media": "07-Threads",
 }
 
 WORKSPACE_SUBDIRS = frozenset({*CATEGORY_MAP.values(), "01-AI-Clipper"})

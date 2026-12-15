@@ -331,6 +331,14 @@
                 <img src="/assets/tiktok-logo.svg?v=3" alt="TikTok" class="w-3.5 h-3.5 object-contain flex-shrink-0" />
                 <span class="platform-item-title truncate">TikTok</span>
               </div>
+              <div onclick="selectPlatformFromMenu('pinterest')" class="platform-menu-item" data-plat="pinterest">
+                <img src="/assets/pinterest-logo.svg?v=2" alt="Pinterest" class="w-3.5 h-3.5 object-contain flex-shrink-0" />
+                <span class="platform-item-title truncate">Pinterest</span>
+              </div>
+              <div onclick="selectPlatformFromMenu('threads')" class="platform-menu-item" data-plat="threads">
+                <img src="/assets/threads-logo.svg?v=2" alt="Threads" class="w-3.5 h-3.5 object-contain flex-shrink-0" />
+                <span class="platform-item-title truncate">Threads</span>
+              </div>
             </div>
           </div>
 
@@ -805,6 +813,16 @@
               class="vault-u-tab" data-filter="tiktok" id="btn-vault-plat-tiktok">
               <span>TikTok</span>
               <span class="vault-u-count" id="vaultCountTiktok">0</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" onclick="setVaultFilter('pinterest', this)"
+              class="vault-u-tab" data-filter="pinterest" id="btn-vault-plat-pinterest">
+              <span>Pinterest</span>
+              <span class="vault-u-count" id="vaultCountPinterest">0</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" onclick="setVaultFilter('threads', this)"
+              class="vault-u-tab" data-filter="threads" id="btn-vault-plat-threads">
+              <span>Threads</span>
+              <span class="vault-u-count" id="vaultCountThreads">0</span>
             </button>
           </div>
 
@@ -1576,6 +1594,8 @@
         <div class="pl-4 text-zinc-300">├── 02-YouTube-Full\ <span class="text-zinc-500">// Full YouTube videos, Trimmer batches &amp; Studio *_edited.mp4</span></div>
         <div class="pl-4 text-zinc-300">├── 03-Instagram-Reels\ <span class="text-zinc-500">// Instagram Reels videos</span></div>
         <div class="pl-4 text-zinc-300">├── 04-TikTok-Clean\ <span class="text-zinc-500">// TikTok videos without a watermark</span></div>
+        <div class="pl-4 text-zinc-300">├── 06-Pinterest\ <span class="text-zinc-500">// Pinterest pin videos</span></div>
+        <div class="pl-4 text-zinc-300">├── 07-Threads\ <span class="text-zinc-500">// Threads photos and videos (original size)</span></div>
         <div class="pl-4 text-zinc-300">└── 05-Audio-MP3\ <span class="text-zinc-500">// 320 kbps Audio MP3 workspaces</span></div>
       </div>
 
@@ -1640,7 +1660,7 @@
             </svg>
           </div>
           <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
-            Luna checks that the link uses <code class="font-mono text-zinc-300">http://</code> or <code class="font-mono text-zinc-300">https://</code>, resolves to a public host, and comes from YouTube, Instagram, or TikTok. Check the link and try again.
+            Luna checks that the link uses <code class="font-mono text-zinc-300">http://</code> or <code class="font-mono text-zinc-300">https://</code>, resolves to a public host, and comes from YouTube, Instagram, TikTok, Pinterest, or Threads. Check the link and try again.
           </p>
         </div>
 
@@ -3007,7 +3027,7 @@
       class="bg-[#171717] border border-white/[0.08] rounded-2xl p-6 max-w-sm w-full shadow-[0_25px_70px_rgba(0,0,0,0.95)] transform transition-all duration-150 scale-95 opacity-0">
       <h3 id="noticeModalHeading" class="text-sm font-semibold text-white">Invalid URL</h3>
       <p id="noticeModalDesc" class="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-        The video link is invalid. Make sure it starts with https:// and comes from YouTube, Instagram, or TikTok.
+        The video link is invalid. Make sure it starts with https:// and comes from YouTube, Instagram, TikTok, Pinterest, or Threads.
       </p>
       <div class="flex items-center justify-end gap-2 mt-6 pt-3 border-t border-white/[0.06]">
         <button type="button" onclick="closeNoticeModal()"

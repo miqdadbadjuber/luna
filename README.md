@@ -22,7 +22,7 @@
 
 ---
 
-**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok, organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna works completely offline using YouTube captions and local scoring (`Local (No API Key)` + `Auto (YouTube Captions First)`), or connects to cloud models (Gemini, OpenAI-compatible chat models, Groq Whisper, ElevenLabs Scribe) and renders vertical or widescreen clips locally with FFmpeg.
+**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok (plus Pinterest videos and Threads photos/videos), organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna works completely offline using YouTube captions and local scoring (`Local (No API Key)` + `Auto (YouTube Captions First)`), or connects to cloud models (Gemini, OpenAI-compatible chat models, Groq Whisper, ElevenLabs Scribe) and renders vertical or widescreen clips locally with FFmpeg.
 
 <p align="center">
   <img src="luna/assets/screenshots/luna-home.png" alt="Luna home screen with YouTube Full HD Video downloader controls" width="100%" />
@@ -157,6 +157,7 @@ You can also update from a terminal by re-running the install command above, or 
 | Feature | API keys | What it does |
 | --- | --- | --- |
 | Video & MP3 download | None | Downloads video or 320 kbps MP3 from YouTube, TikTok, and Instagram |
+| Pinterest & Threads download | None | Pinterest pin videos (pin.it short links too) and every original image/video in a Threads post, saved to `06-Pinterest` / `07-Threads` |
 | AI Short Clips | Optional (Zero-API offline default, or Gemini / OpenAI-compatible + Groq / ElevenLabs) | Picks viral moments and renders `9:16`, `1:1`, `3:4`, or `16:9` clips (`3-15` clips, Auto or Custom duration) with Face Track, Dual Split, Gaming Split, and Screencast Blur |
 | Full Video Studio | None | Non-destructive NLE for downloaded videos: multi-block timeline cuts, Auto Cut Silence, 2D Speed Curve, aspect ratio reframing, 6 Looks + Adjust, Smart Audio, multi-layer audio, and GPU-accelerated export |
 | AI Clipper Studio | None | Edits AI-generated clips locally with 6 subtitle styles (Selene, Amber Karaoke, Crisp Clean, Pill Box, Condensed Impact, Word Focus), subtitle translation, Check Frame preview, background music slice picker, Multi-Ratio batch export, and non-destructive MP4 export |
