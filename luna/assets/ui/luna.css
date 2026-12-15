@@ -7741,3 +7741,16 @@ html:not([data-theme="light"]) img[src*="threads-logo"] {
    it readable without a hard black block (selection corners cannot be rounded). */
 html[data-theme="light"] ::selection,
 html[data-theme="light"] *::selection {
+  background-color: rgba(23, 23, 23, 0.14) !important;
+  color: #0a0a0a !important;
+}
+html[data-theme="light"] ::-moz-selection,
+html[data-theme="light"] *::-moz-selection {
+  background-color: rgba(23, 23, 23, 0.14) !important;
+  color: #0a0a0a !important;
+}
+/* Same softness on the dark theme inside the inline rename field. */
+.luna-inline-rename-input::selection {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
