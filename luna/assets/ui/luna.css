@@ -7754,3 +7754,90 @@ html[data-theme="light"] *::-moz-selection {
   background-color: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
+
+
+/* Inline rename on file cards: the title becomes an input in place. */
+.luna-inline-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 4px 3px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+.luna-inline-rename:focus-within {
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+}
+.luna-inline-rename.is-error {
+  border-color: rgba(248, 113, 113, 0.7);
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.12);
+}
+.luna-inline-rename.is-busy { opacity: 0.75; }
+.luna-inline-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.luna-inline-rename-ext {
+  flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: #71717a;
+  padding-right: 2px;
+}
+.luna-inline-rename-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.luna-inline-rename-btn:active { transform: scale(0.94); }
+.luna-inline-rename-btn.is-save { background: #fafafa; color: #0a0a0a; }
+.luna-inline-rename-btn.is-save:hover { background: #ffffff; }
+.luna-inline-rename-btn.is-cancel { background: transparent; color: #a1a1aa; }
+.luna-inline-rename-btn.is-cancel:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+.luna-inline-rename-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 1px; }
+.luna-inline-rename-hint {
+  margin-top: 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: #71717a;
+}
+.luna-inline-rename-hint.is-error { color: #f87171; }
+
+html[data-theme="light"] .luna-inline-rename {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.14);
+}
+html[data-theme="light"] .luna-inline-rename:focus-within {
+  border-color: rgba(0, 0, 0, 0.42);
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.06);
+}
+html[data-theme="light"] .luna-inline-rename-input { color: #171717; }
+html[data-theme="light"] .luna-inline-rename-btn.is-save { background: #171717; color: #ffffff; }
+html[data-theme="light"] .luna-inline-rename-btn.is-save:hover { background: #000000; }
+html[data-theme="light"] .luna-inline-rename-btn.is-cancel { color: #52525b; }
+html[data-theme="light"] .luna-inline-rename-btn.is-cancel:hover { background: rgba(0, 0, 0, 0.06); color: #171717; }
+html[data-theme="light"] .luna-inline-rename-btn:focus-visible { outline-color: rgba(0, 0, 0, 0.45); }
+html[data-theme="light"] .luna-inline-rename-hint { color: #71717a; }
+html[data-theme="light"] .luna-inline-rename-hint.is-error { color: #dc2626; }

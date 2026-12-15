@@ -394,6 +394,28 @@ class TestJobsAndWorkspace(unittest.TestCase):
         self.assertEqual(kwargs["action"], "type_th_media")
         self.assertEqual(len(kwargs["files_to_save"]), 2)
 
+    def test_rename_updates_finished_job_result_cards(self):
+        job_id = "rename_sync_test"
+        app_module.jobs[job_id] = {
+            "id": job_id, "status": "completed", "logs": [],
+            "results": [
+                {"type": "video", "filename": "old.mp4", "title": "old.mp4", "url": "/media-vault/a/old.mp4", "vault_item_id": "f_1"},
+                {"type": "image", "filename": "keep.jpg", "title": "keep.jpg", "url": "/media-vault/a/keep.jpg", "vault_item_id": "f_2"},
+            ],
+        }
+        try:
+            with patch.object(app_module, "_save_job") as save:
+                app_module._sync_job_results_after_rename(
+                    "f_1", {"filename": "undangan rustic.mp4", "url": "/media-vault/a/undangan%20rustic.mp4", "file_path": "D:/x/undangan rustic.mp4"}
+                )
+            results = app_module.jobs[job_id]["results"]
+        finally:
+            app_module.jobs.pop(job_id, None)
+        save.assert_called_once_with(job_id)
+        self.assertEqual(results[0]["filename"], "undangan rustic.mp4")
+        self.assertEqual(results[0]["url"], "/media-vault/a/undangan%20rustic.mp4")
+        self.assertEqual(results[1]["filename"], "keep.jpg")
+
     def test_threads_preview_uses_post_page(self):
         page = CAROUSEL_PAGE.replace(
             "<title>Threads</title>",

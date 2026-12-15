@@ -5348,7 +5348,187 @@ function formatApiErrorDetail(detail) {
 }
 
 let lastStudioResultsData = null;
+
+// --- Inline rename -------------------------------------------------------------
+// The card title turns into an input in place: Enter or the check saves and downloads,
+// Esc or the cross restores the old name, an empty name is never saved.
+
+function triggerFileDownload(url, filename) {
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+async function patchVaultItemName(itemId, newStem) {
+  const res = await fetch(`/api/vault/item/${encodeURIComponent(itemId)}/rename`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ new_name: newStem }),
+  });
+  if (!res.ok) {
+    let detail = 'Could not rename this file.';
+    try {
+      const err = await res.json();
+      detail = formatApiErrorDetail(err && err.detail) || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  const payload = await res.json();
+  return (payload && payload.item) || {};
+}
+
+function cancelActiveInlineRename() {
+  document.querySelectorAll('[data-inline-rename-active="1"]').forEach(el => {
+    if (typeof el._cancelInlineRename === 'function') el._cancelInlineRename();
+  });
+}
+
+function startInlineRename({ titleEl, cardEl, filename, commit, downloadUrl, downloadName, afterSave }) {
+  if (!titleEl || titleEl.dataset.inlineRenameActive === '1') return;
+  cancelActiveInlineRename();
+
+  const { stem, ext } = splitFilenameParts(filename || '');
+  const originalHtml = titleEl.innerHTML;
+  const originalClass = titleEl.className;
+  titleEl.dataset.inlineRenameActive = '1';
+  titleEl.classList.remove('line-clamp-2');
+  titleEl.innerHTML = `
+    <div class="luna-inline-rename" role="group" aria-label="Rename file">
+      <input type="text" class="luna-inline-rename-input" spellcheck="false" autocomplete="off" aria-label="New file name" />
+      ${ext ? `<span class="luna-inline-rename-ext">${escapeHtml(ext)}</span>` : ''}
+      <button type="button" class="luna-inline-rename-btn is-save" aria-label="Save and download" title="Save & download (Enter)">
+        <i data-lucide="check" class="w-3.5 h-3.5"></i>
+      </button>
+      <button type="button" class="luna-inline-rename-btn is-cancel" aria-label="Cancel rename" title="Cancel (Esc)">
+        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>
+    <p class="luna-inline-rename-hint" aria-live="polite">Enter to save &amp; download &middot; Esc to cancel</p>
+  `;
+  const wrap = titleEl.querySelector('.luna-inline-rename');
+  const input = titleEl.querySelector('.luna-inline-rename-input');
+  const saveBtn = titleEl.querySelector('.is-save');
+  const cancelBtn = titleEl.querySelector('.is-cancel');
+  const hint = titleEl.querySelector('.luna-inline-rename-hint');
+  input.value = stem;
+  if (window.lucide) lucide.createIcons();
+
+  let busy = false;
+  const restore = () => {
+    delete titleEl.dataset.inlineRenameActive;
+    titleEl.removeAttribute('data-inline-rename-active');
+    titleEl._cancelInlineRename = null;
+    titleEl.className = originalClass;
+    titleEl.innerHTML = originalHtml;
+  };
+  const showError = (msg) => {
+    hint.textContent = msg;
+    hint.classList.add('is-error');
+    wrap.classList.add('is-error');
+  };
+  const save = async () => {
+    if (busy) return;
+    const next = input.value.trim();
+    if (!next) {
+      restore();
+      return;
+    }
+    busy = true;
+    wrap.classList.add('is-busy');
+    wrap.classList.remove('is-error');
+    hint.classList.remove('is-error');
+    input.disabled = true;
+    saveBtn.innerHTML = '<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>';
+    if (window.lucide) lucide.createIcons();
+    try {
+      if (next !== stem) {
+        // A playing video keeps the file open on Windows and the rename would fail.
+        releaseMediaLocks(cardEl || document);
+        await commit(next);
+      }
+      triggerFileDownload(downloadUrl(), downloadName());
+      restore();
+      if (next !== stem && typeof afterSave === 'function') afterSave();
+    } catch (e) {
+      busy = false;
+      wrap.classList.remove('is-busy');
+      input.disabled = false;
+      saveBtn.innerHTML = '<i data-lucide="check" class="w-3.5 h-3.5"></i>';
+      if (window.lucide) lucide.createIcons();
+      showError((e && e.message) || 'Could not rename this file.');
+      input.focus();
+    }
+  };
+
+  titleEl.setAttribute('data-inline-rename-active', '1');
+  titleEl._cancelInlineRename = () => { if (!busy) restore(); };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); save(); }
+    else if (e.key === 'Escape') { e.preventDefault(); restore(); }
+  });
+  input.addEventListener('input', () => {
+    wrap.classList.remove('is-error');
+    hint.classList.remove('is-error');
+    hint.innerHTML = 'Enter to save &amp; download &middot; Esc to cancel';
+  });
+  titleEl.addEventListener('click', (e) => e.stopPropagation());
+  saveBtn.addEventListener('click', (e) => { e.preventDefault(); save(); });
+  cancelBtn.addEventListener('click', (e) => { e.preventDefault(); if (!busy) restore(); });
+  setTimeout(() => {
+    input.focus();
+    try { input.select(); } catch (_) {}
+  }, 30);
+}
+
+// Pencil button on a Studio result card. Only results already saved to the Workspace have a
+// vault item to rename, so the button is left out for the rest.
+function renderResultRenameBtnHtml(item, idx) {
+  if (!item || !item.vault_item_id) return '';
+  return `
+    <button type="button" onclick="promptRenameStudioResult(${idx})" class="luna-download-icon-link" aria-label="Rename file" title="Rename file">
+      <i data-lucide="pencil" class="w-4 h-4"></i>
+    </button>
+    <span class="vault-card-action-sep" aria-hidden="true"></span>
+  `;
+}
+
+function promptRenameStudioResult(idx) {
+  const item = lastStudioResultsData && Array.isArray(lastStudioResultsData.results)
+    ? lastStudioResultsData.results[idx]
+    : null;
+  if (!item || !item.vault_item_id) return;
+  const titleEl = document.querySelector(`[data-rename-title="studio-${idx}"]`);
+  startInlineRename({
+    titleEl,
+    cardEl: document.getElementById(`studio-card-${idx}`),
+    filename: item.filename || item.title || '',
+    commit: async (newStem) => {
+      const updated = await patchVaultItemName(item.vault_item_id, newStem);
+      if (updated.filename) {
+        item.filename = updated.filename;
+        item.title = updated.filename;
+      }
+      if (updated.url) item.url = updated.url;
+      if (updated.file_path) item.vault_file_path = updated.file_path;
+      return item.filename;
+    },
+    downloadUrl: () => item.download_url || `/api/vault/download/${encodeURIComponent(item.vault_item_id)}`,
+    downloadName: () => item.filename,
+    afterSave: () => {
+      renderOpusResults(lastStudioResultsData);
+      if (typeof loadVaultItems === 'function') loadVaultItems();
+    },
+  });
+}
+
 function renderOpusResults(data) {
+  lastStudioResultsData = data;
   shortsGalleryGrid.innerHTML = '';
   const items = data.results || [];
 
@@ -5383,7 +5563,7 @@ function renderOpusResults(data) {
 
         <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
           <div>
-            <h4 class="text-xs sm:text-sm font-semibold font-sans text-white line-clamp-2 leading-snug mb-1">
+            <h4 data-rename-title="studio-${idx}" class="text-xs sm:text-sm font-semibold font-sans text-white line-clamp-2 leading-snug mb-1">
               ${escapeHtml(item.title || item.filename || 'Audio')}
             </h4>
             <div class="flex items-center gap-2 text-[11px] text-zinc-400 font-mono">
@@ -5395,6 +5575,7 @@ function renderOpusResults(data) {
           <div class="flex items-center justify-between pt-2.5 border-t border-white/[0.06]">
             <span class="text-[10.5px] font-mono text-zinc-500">MP3 Audio</span>
             <div class="vault-file-actions flex items-center gap-2">
+              ${renderResultRenameBtnHtml(item, idx)}
               <a href="${escapeHtml(encodeMediaUrl(downloadUrl))}" download="${escapeHtml(item.filename || 'audio.mp3')}" class="luna-download-icon-link" aria-label="Download File">
                 <i data-lucide="download" class="w-4 h-4"></i>
               </a>
@@ -5408,12 +5589,13 @@ function renderOpusResults(data) {
       card.innerHTML = `
         ${renderImagePreviewHtml(encodeMediaUrl(item.url), item.title || item.filename || 'Image')}
         <div class="p-4 flex-1 flex flex-col justify-between gap-3.5">
-          <h4 class="text-sm font-semibold font-sans text-white line-clamp-2 leading-snug">
+          <h4 data-rename-title="studio-${idx}" class="text-sm font-semibold font-sans text-white line-clamp-2 leading-snug">
             ${escapeHtml(item.title || item.filename || 'Image')}
           </h4>
           <div class="flex items-center justify-between pt-2.5 border-t border-white/[0.06]">
             <span class="text-[10.5px] font-mono text-zinc-500">Original Image</span>
             <div class="vault-file-actions flex items-center gap-2">
+              ${renderResultRenameBtnHtml(item, idx)}
               <a href="${escapeHtml(encodeMediaUrl(downloadUrl))}" download="${escapeHtml(item.filename || 'image.jpg')}" class="luna-download-icon-link" aria-label="Download File">
                 <i data-lucide="download" class="w-4 h-4"></i>
               </a>
@@ -5482,7 +5664,7 @@ function renderOpusResults(data) {
             </div>
           ` : `
             <div>
-              <h4 class="text-sm sm:text-[15px] font-semibold font-sans text-white line-clamp-2 leading-snug tracking-[-0.01em]">
+              <h4 data-rename-title="studio-${idx}" class="text-sm sm:text-[15px] font-semibold font-sans text-white line-clamp-2 leading-snug tracking-[-0.01em]">
                 ${escapeHtml(item.title || item.filename)}
               </h4>
               ${captionSnippetHtml}
@@ -5497,6 +5679,7 @@ function renderOpusResults(data) {
             </div>
             <div class="vault-file-actions flex items-center gap-2">
               ${copyBtn}
+              ${renderResultRenameBtnHtml(item, idx)}
               <a href="${escapeHtml(encodeMediaUrl(downloadUrl))}" download="${escapeHtml(item.filename || 'video.mp4')}" class="luna-download-icon-link" aria-label="Download File">
                 <i data-lucide="download" class="w-4 h-4"></i>
               </a>
@@ -11461,7 +11644,7 @@ function renderProjectFiles(proj) {
       ${mediaPreviewHtml}
       <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
         <div>
-          <h4 class="text-xs sm:text-sm font-semibold font-sans text-white line-clamp-2 leading-snug mb-1">
+          <h4 data-rename-title="vault-${file.id}" class="text-xs sm:text-sm font-semibold font-sans text-white line-clamp-2 leading-snug mb-1">
             ${escapeHtml(file.title || file.filename)}
           </h4>
           <div class="flex items-center gap-2 text-[11px] text-zinc-400 font-mono">
@@ -11474,6 +11657,15 @@ function renderProjectFiles(proj) {
         <div class="flex items-center justify-between pt-2.5 border-t border-white/[0.06]">
           <span class="text-[10.5px] font-mono text-zinc-500">${dateStr}</span>
           <div class="vault-file-actions flex items-center gap-2">
+            <button
+              type="button"
+              onclick="event.stopPropagation(); promptRenameVaultItem('${file.id}')"
+              class="luna-download-icon-link"
+              aria-label="Rename file"
+              title="Rename file">
+              <i data-lucide="pencil" class="w-4 h-4"></i>
+            </button>
+            <span class="vault-card-action-sep" aria-hidden="true"></span>
             <button
               type="button"
               onclick="toggleFileCardMenu('${file.id}', this, event)"
@@ -11593,6 +11785,28 @@ function promptRenameVaultItem(fileId) {
       targetIdVal: file.id,
       targetTypeVal: 'clip-title',
       lockedExt: '',
+    });
+    return;
+  }
+  const titleEl = document.querySelector(`[data-rename-title="vault-${fileId}"]`);
+  if (titleEl) {
+    startInlineRename({
+      titleEl,
+      cardEl: document.getElementById(`vault-card-${fileId}`),
+      filename: file.filename || file.title || '',
+      commit: async (newStem) => {
+        const updated = await patchVaultItemName(file.id, newStem);
+        Object.assign(file, updated);
+        const listItem = vaultItems.find(it => it.id === file.id);
+        if (listItem) Object.assign(listItem, updated);
+        return file.filename;
+      },
+      downloadUrl: () => `/api/vault/download/${encodeURIComponent(file.id)}`,
+      downloadName: () => file.filename,
+      afterSave: () => {
+        if (activeProj) renderProjectFiles(activeProj);
+        loadVaultItems();
+      },
     });
     return;
   }

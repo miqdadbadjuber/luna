@@ -3697,7 +3697,32 @@ async def api_rename_vault_item(item_id: str, req: RenameProjectRequest):
         raise HTTPException(status_code=409, detail="A file with that name already exists in this workspace")
     if status == "locked":
         raise HTTPException(status_code=409, detail="File is currently in use. Pause playback and try again")
+    if not req.title_only:
+        _sync_job_results_after_rename(item_id, result["item"])
     return {"status": "renamed", "item": result["item"]}
+
+
+def _sync_job_results_after_rename(item_id: str, item: Dict[str, Any]) -> None:
+    """Point finished jobs' result cards at the renamed vault file, so a reload shows the new name."""
+    if not item_id or not isinstance(item, dict):
+        return
+    for job_id, job in list(jobs.items()):
+        changed = False
+        for res in (job.get("results") or []) if isinstance(job, dict) else []:
+            if isinstance(res, dict) and res.get("vault_item_id") == item_id:
+                if item.get("filename"):
+                    res["filename"] = item["filename"]
+                    res["title"] = item["filename"]
+                if item.get("url"):
+                    res["url"] = item["url"]
+                if item.get("file_path"):
+                    res["vault_file_path"] = item["file_path"]
+                changed = True
+        if changed:
+            try:
+                _save_job(job_id)
+            except OSError as e:
+                logger.warning(f"Could not save job {job_id} after rename: {e}")
 
 
 @app.delete("/api/vault/project/{project_id}")
