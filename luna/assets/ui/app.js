@@ -4020,6 +4020,28 @@ function getCompatibleExistingWorkspaces(action) {
   return (vaultProjects || []).filter(p => p && !p.virtual && getProjectWorkspaceBucket(p) === bucket);
 }
 
+const LAST_WORKSPACE_KEY_PREFIX = 'luna:lastWorkspace:';
+
+function rememberLastWorkspace(action, wsName) {
+  const name = String(wsName || '').trim();
+  if (!name) return;
+  try {
+    localStorage.setItem(LAST_WORKSPACE_KEY_PREFIX + getActionWorkspaceBucket(action), name);
+  } catch (_) {}
+}
+
+function pickPreferredExistingWorkspace(action, compatible) {
+  if (!Array.isArray(compatible) || compatible.length === 0) return null;
+  let last = '';
+  try {
+    last = localStorage.getItem(LAST_WORKSPACE_KEY_PREFIX + getActionWorkspaceBucket(action)) || '';
+  } catch (_) {}
+  if (last && compatible.some(p => p.workspace_name === last)) return last;
+  const newest = compatible.reduce((best, p) =>
+    (Number(p.created_at) || 0) > (Number(best.created_at) || 0) ? p : best, compatible[0]);
+  return newest.workspace_name || null;
+}
+
 function findExistingWorkspaceByName(val) {
   const cleanVal = String(val || '').trim().toLowerCase();
   if (!cleanVal) return null;
@@ -4374,14 +4396,18 @@ async function openWorkspaceModal(action) {
   }
 
   try {
-    populateExistingWorkspacesSelect(null, action);
+    // Open on "Use Existing" when a workspace of this type already exists, preselecting the
+    // one used last for this type (or the newest), so a repeat download is one click.
+    const compatibleExisting = getCompatibleExistingWorkspaces(action);
+    const preferredExisting = pickPreferredExistingWorkspace(action, compatibleExisting);
+    populateExistingWorkspacesSelect(preferredExisting, action);
     const nextNumStr = String(nextNum).padStart(2, '0');
     if (wsInput) {
       const currentUrl = mainUrlInput.value.trim();
       const rawDefault = latestVideoTitle.url === currentUrl ? latestVideoTitle.title : `Workspace ${nextNumStr}`;
       wsInput.value = suggestUniqueWorkspaceName(rawDefault, action);
     }
-    setWorkspaceMode('new');
+    setWorkspaceMode(preferredExisting ? 'existing' : 'new');
   } catch (err) {
     console.warn('Error setting up workspace inputs:', err);
   }
@@ -4389,7 +4415,7 @@ async function openWorkspaceModal(action) {
   if (modal) {
     modal.classList.remove('hidden');
     setTimeout(() => {
-      if (wsInput) {
+      if (wsInput && currentWorkspaceMode === 'new') {
         wsInput.focus();
         try { wsInput.select(); } catch (e) {}
       }
@@ -4423,6 +4449,7 @@ async function confirmAndStartProcess() {
       chosenWs = suggestUniqueWorkspaceName(`Workspace ${String(nextWorkspaceIndex || 1).padStart(2, '0')}`, currentModalAction);
     }
   }
+  rememberLastWorkspace(currentModalAction, chosenWs);
   closeWorkspaceModal();
   await executeActualProcess(chosenWs, chosenMode);
 }
