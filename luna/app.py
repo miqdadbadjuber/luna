@@ -91,6 +91,16 @@ from .clipper.downloader import (
     reject_active_livestream_filter,
 )
 from .clipper.highlights import clean_caption
+from .social_media import (
+    BROWSER_HEADERS as SOCIAL_BROWSER_HEADERS,
+    ThreadsError,
+    download_threads_post,
+    extract_threads_media,
+    is_pinterest_short_url,
+    parse_threads_url,
+    platform_for_host as social_platform_for_host,
+    threads_page_url,
+)
 from .cookies import (
     inspect_cookies_file,
     is_age_restricted_error,
@@ -418,7 +428,7 @@ def external_url_problem(url: str) -> Optional[str]:
     hostname_lower = hostname.lower().strip("[]")
     # yt-dlp would fetch any URL it is given, so only hand it the sites Luna supports.
     if detect_platform(url) == "unknown":
-        return "Only YouTube, TikTok and Instagram links are supported."
+        return "Only YouTube, TikTok, Instagram, Pinterest and Threads links are supported."
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
@@ -465,7 +475,7 @@ def friendly_error_message(
     when the network drops mid-fragment; the raw text tells the user nothing.
     """
     raw = str(exc).strip()
-    if isinstance(exc, ActiveLivestreamError):
+    if isinstance(exc, (ActiveLivestreamError, ThreadsError)):
         return raw
     text = raw.lower()
     if "this live event will begin" in text or "premieres in" in text:
@@ -632,7 +642,16 @@ def detect_platform(url: str) -> str:
     for domain, platform in _PLATFORM_DOMAINS.items():
         if host == domain or host.endswith("." + domain):
             return platform
-    return "unknown"
+    return social_platform_for_host(host) or "unknown"
+
+
+_PLATFORM_LABELS = {
+    "youtube": "YouTube",
+    "tiktok": "TikTok",
+    "instagram": "Instagram",
+    "pinterest": "Pinterest",
+    "threads": "Threads",
+}
 
 
 _YOUTUBE_SHORT_PATH_RE = re.compile(r"^/shorts/[A-Za-z0-9_-]+", re.IGNORECASE)
@@ -674,7 +693,7 @@ def _enforce_ai_clip_platform_policy(req: "ProcessRequest") -> None:
     if req.action in ("type_yt_ai_clip", "ai_clip") and detect_platform(req.url) != "youtube":
         raise HTTPException(
             status_code=400,
-            detail="AI Clipper only supports YouTube URLs. Use Downloader in Studio for Instagram or TikTok.",
+            detail="AI Clipper only supports YouTube URLs. Use Downloader in Studio for Instagram, TikTok, Pinterest or Threads.",
         )
 
 
@@ -903,6 +922,114 @@ def download_instagram_reels(url: str, output_dir: str, progress_hook: Optional[
                 os.rename(candidate, dst)
                 return dst
         return ydl.prepare_filename(info)
+
+
+def resolve_pinterest_url(url: str) -> str:
+    """Expand a pin.it short link to its pinterest.com pin page (yt-dlp only knows the latter)."""
+    if not is_pinterest_short_url(url):
+        return url
+    try:
+        return _resolve_safe_redirect(url, SOCIAL_BROWSER_HEADERS)
+    except Exception:
+        return url
+
+
+PINTEREST_DEAD_SHORT_LINK = (
+    "This pin.it link does not open a pin: Pinterest sends it to its home page, so it is "
+    "expired or private. Open the pin in Pinterest, tap Share > Copy link again, or copy the "
+    "full pinterest.com/pin/... address."
+)
+
+
+def _is_pinterest_pin_url(url: str) -> bool:
+    try:
+        path = urllib.parse.urlparse(url).path or ""
+    except ValueError:
+        return False
+    return detect_platform(url) == "pinterest" and "/pin/" in path
+
+
+def download_pinterest_video(url: str, output_dir: str, progress_hook: Optional[Callable] = None) -> str:
+    was_short = is_pinterest_short_url(url)
+    url = resolve_pinterest_url(url)
+    if was_short and not _is_pinterest_pin_url(url):
+        raise RuntimeError(PINTEREST_DEAD_SHORT_LINK)
+    if detect_platform(url) != "pinterest":
+        raise RuntimeError("That short link does not lead to a Pinterest pin.")
+    opts = {
+        # Pinterest offers HLS renditions plus a progressive V_720P/V_EXP MP4; take the largest.
+        "format": "bv*+ba/b",
+        "format_sort": ["res", "fps", "br"],
+        "outtmpl": os.path.join(output_dir, "pin.%(ext)s"),
+        "merge_output_format": "mp4",
+        "noplaylist": True,
+        "quiet": True,
+        # A pin can embed a video hosted elsewhere; only follow it to sites Luna supports.
+        "allowed_extractors": ["pinterest.*", "youtube"],
+        **YTDLP_DOWNLOAD_TUNING,
+    }
+    if progress_hook:
+        opts["progress_hooks"] = [progress_hook]
+    with create_youtube_dl(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info.get("formats") and not info.get("url"):
+            raise RuntimeError("This pin has no video. Only video pins can be downloaded.")
+        pin_id = str(info.get("id") or "video")
+        title = (info.get("title") or "").strip()
+        # Untitled pins come back as "Pinterest video #<id>"; keep the id so files never collide.
+        if not title or title.lower().startswith("pinterest video"):
+            title = f"pinterest_{pin_id}"
+        clean = sanitize_title(title)
+        for ext in ["mp4", "mkv", "webm", "mov"]:
+            candidate = os.path.join(output_dir, f"pin.{ext}")
+            if os.path.exists(candidate):
+                dst = os.path.join(output_dir, f"{clean}.{ext}")
+                if os.path.exists(dst): os.remove(dst)
+                os.rename(candidate, dst)
+                return dst
+        return ydl.prepare_filename(info)
+
+
+def download_threads_media(url: str, output_dir: str, progress_hook: Optional[Callable] = None) -> Dict[str, Any]:
+    """All images and videos of a Threads post, at their original size."""
+    return download_threads_post(url, output_dir, progress_hook=progress_hook, http_get=requests.get)
+
+
+def _fetch_threads_preview(url: str) -> Dict[str, Any]:
+    parsed = parse_threads_url(url)
+    if not parsed:
+        raise ThreadsError("That is not a Threads post link. Open the post and copy its link.")
+    r = requests.get(threads_page_url(url), headers=SOCIAL_BROWSER_HEADERS, timeout=10)
+    if r.status_code >= 400:
+        raise ThreadsError(f"Threads refused the request (HTTP {r.status_code}).")
+    post = extract_threads_media(r.text, parsed["code"])
+    thumb = None
+    page_html = r.text
+    og_image = _extract_meta_content(page_html, "og:image")
+    if og_image:
+        thumb = og_image
+    else:
+        first_image = next((i for i in post["items"] if i["type"] == "image"), None)
+        thumb = first_image["url"] if first_image else None
+    videos = sum(1 for i in post["items"] if i["type"] == "video")
+    images = len(post["items"]) - videos
+    counts = ", ".join(
+        part for part in (
+            f"{videos} video" + ("s" if videos != 1 else "") if videos else "",
+            f"{images} image" + ("s" if images != 1 else "") if images else "",
+        ) if part
+    )
+    caption = post.get("caption") or ""
+    title = caption.splitlines()[0][:90] if caption else f"Threads post {parsed['code']}"
+    return {
+        "title": title,
+        "duration": 0,
+        "thumbnail": thumb,
+        "platform": "threads",
+        "channel": f"@{post['username']}" if post.get("username") else "Threads",
+        "media_count": len(post["items"]),
+        "media_summary": counts,
+    }
 
 
 def download_tiktok_video(url: str, output_dir: str, progress_hook: Optional[Callable] = None) -> str:
@@ -1291,6 +1418,7 @@ class ProcessRequest(BaseModel):
         "type_yt_ai_clip", "type_yt_video", "type_yt_short", "type_yt_mp3",
         "type_ig_reels", "ig_reels", "type_ig_mp3", "type_tt_video", "tt_video",
         "type_tt_mp3", "type_yt_clip", "ai_clip", "mp3", "manual_clip",
+        "type_pin_video", "type_th_media",
     ]
     num_clips: int = Field(5, ge=1, le=15)
     clip_duration_mode: Literal["auto", "custom"] = "auto"
@@ -1668,10 +1796,36 @@ async def api_info(req: InfoRequest):
         except Exception:
             pass
 
+    elif platform == "threads":
+        # yt-dlp has no Threads extractor; read the post page directly.
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_fetch_threads_preview, url), timeout=15.0)
+        except Exception as e:
+            return {
+                "title": "Threads post",
+                "duration": 0,
+                "thumbnail": None,
+                "platform": "threads",
+                "channel": "Threads",
+                "warning": str(e) if isinstance(e, ThreadsError) else friendly_error_message(e),
+            }
+
+    elif platform == "pinterest":
+        resolved_url = await asyncio.to_thread(resolve_pinterest_url, url)
+        if is_pinterest_short_url(url) and not _is_pinterest_pin_url(resolved_url):
+            return {
+                "title": "Pinterest link",
+                "duration": 0,
+                "thumbnail": None,
+                "platform": "pinterest",
+                "channel": "Pinterest",
+                "warning": PINTEREST_DEAD_SHORT_LINK,
+            }
+
     # 2. Extract full info with yt-dlp asynchronously if duration is still missing
     def _extract_ydl():
         opts = get_ytdl_base_opts({"skip_download": True, "noplaylist": True})
-        opts["socket_timeout"] = 10 if platform in ("tiktok", "instagram") else 6
+        opts["socket_timeout"] = 10 if platform in ("tiktok", "instagram", "pinterest") else 6
         if platform == "tiktok":
             opts["http_headers"] = _TIKTOK_BROWSER_HEADERS
 
@@ -1683,10 +1837,10 @@ async def api_info(req: InfoRequest):
 
     try:
         ydl_task = asyncio.to_thread(_extract_ydl)
-        timeout_sec = 12.0 if platform in ("tiktok", "instagram") else 8.0
+        timeout_sec = 12.0 if platform in ("tiktok", "instagram", "pinterest") else 8.0
         info = await asyncio.wait_for(ydl_task, timeout=timeout_sec)
         dur = info.get("duration") or fast_duration or 0
-        default_channel = "TikTok" if platform == "tiktok" else ("Instagram" if platform == "instagram" else "YouTube")
+        default_channel = _PLATFORM_LABELS.get(platform, "YouTube")
         return {
             "title": info.get("title") or fast_title or "Video",
             "duration": dur,
@@ -1696,7 +1850,7 @@ async def api_info(req: InfoRequest):
         }
     except Exception as e:
         if fast_title:
-            default_channel = "TikTok" if platform == "tiktok" else ("Instagram" if platform == "instagram" else "YouTube")
+            default_channel = _PLATFORM_LABELS.get(platform, "YouTube")
             return {
                 "title": fast_title,
                 "duration": fast_duration,
@@ -1882,6 +2036,8 @@ WORKSPACE_BUCKET_LABELS = {
     "audio_mp3": "Audio MP3",
     "ig_reels": "Instagram Reels",
     "tt_video": "TikTok Video",
+    "pin_video": "Pinterest Video",
+    "th_media": "Threads Media",
 }
 
 
@@ -1899,6 +2055,10 @@ def get_action_workspace_bucket(action: Optional[str], platform: Optional[str] =
         return "ig_reels"
     if "tt_video" in act or act == "tiktok_video" or "tiktok" in plat:
         return "tt_video"
+    if "pin_video" in act or act == "pinterest_video" or "pinterest" in plat:
+        return "pin_video"
+    if "th_media" in act or act == "threads_media" or "threads" in plat:
+        return "th_media"
     return "yt_video"
 
 
@@ -1925,6 +2085,10 @@ def get_project_workspace_bucket(proj: Optional[Dict[str, Any]]) -> str:
         return "ig_reels"
     if "tt_video" in act or "tiktok" in plat or "tiktok" in cat:
         return "tt_video"
+    if "pin_video" in act or "pinterest" in plat or "pinterest" in cat:
+        return "pin_video"
+    if "th_media" in act or "threads" in plat or "threads" in cat:
+        return "th_media"
     return "yt_video"
 
 
@@ -2323,6 +2487,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
         "type_yt_video", "type_yt_short",
         "type_ig_reels", "ig_reels",
         "type_tt_video", "tt_video",
+        "type_pin_video", "type_th_media",
     )
     finished_pct = (
         70.0 if needs_conversion
@@ -2810,6 +2975,70 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     source_title=filename,
                     source_url=url,
                     files_to_save=[{"file_path": file_path, "title": filename, "type": "video"}],
+                )
+                if saved_proj:
+                    jobs[job_id]["project_id"] = saved_proj.get("project_id")
+                    jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+            except Exception as v_err:
+                print(f"[Vault Error] {v_err}", flush=True)
+                jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
+
+            if not _cancelled():
+                jobs[job_id]["status"] = "completed"
+                jobs[job_id]["stage"] = "done"
+                jobs[job_id]["progress"] = 100.0
+
+        elif action in ("type_pin_video", "type_th_media"):
+            if jobs.get(job_id, {}).get("cancelled"):
+                return
+            jobs[job_id]["stage"] = "downloading"
+            is_pin = action == "type_pin_video"
+            source_platform = "pinterest" if is_pin else "threads"
+            if is_pin:
+                jobs[job_id]["logs"].append("Downloading Pinterest video (highest quality)...")
+                pin_path = download_pinterest_video(url, job_output_dir, progress_hook=progress_hook)
+                media_files = [{"file_path": pin_path, "type": "video"}]
+                source_title = os.path.basename(pin_path)
+            else:
+                jobs[job_id]["logs"].append("Reading Threads post (original images and videos)...")
+                post = download_threads_media(url, job_output_dir, progress_hook=progress_hook)
+                media_files = [{"file_path": it["file_path"], "type": it["type"]} for it in post["items"]]
+                source_title = (post.get("caption") or "").splitlines()[0][:90] if post.get("caption") else (
+                    f"@{post.get('username') or 'threads'} {post.get('code')}"
+                )
+                jobs[job_id]["logs"].append(f"Downloaded {len(media_files)} media file(s) from Threads.")
+            if jobs.get(job_id, {}).get("cancelled"):
+                return
+
+            jobs[job_id]["results"] = []
+            for mf in media_files:
+                filename = os.path.basename(mf["file_path"])
+                jobs[job_id]["results"].append({
+                    "type": mf["type"],
+                    "title": filename,
+                    "url": f"/output/{job_id}/{filename}",
+                    "filename": filename,
+                    "download_url": f"/api/download-file/{job_id}/{filename}",
+                })
+
+            jobs[job_id]["stage"] = "saving"
+            jobs[job_id]["progress"] = 95.0
+
+            try:
+                saved_proj = _save_project_to_vault(
+                    workspace_name=ws_name,
+                    action=action,
+                    platform=source_platform,
+                    source_title=source_title,
+                    source_url=url,
+                    aspect_ratio="original",
+                    files_to_save=[
+                        {"file_path": mf["file_path"], "title": os.path.basename(mf["file_path"]), "type": mf["type"]}
+                        for mf in media_files
+                    ],
                 )
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
@@ -3495,7 +3724,32 @@ async def api_rename_vault_item(item_id: str, req: RenameProjectRequest):
         raise HTTPException(status_code=409, detail="A file with that name already exists in this workspace")
     if status == "locked":
         raise HTTPException(status_code=409, detail="File is currently in use. Pause playback and try again")
+    if not req.title_only:
+        _sync_job_results_after_rename(item_id, result["item"])
     return {"status": "renamed", "item": result["item"]}
+
+
+def _sync_job_results_after_rename(item_id: str, item: Dict[str, Any]) -> None:
+    """Point finished jobs' result cards at the renamed vault file, so a reload shows the new name."""
+    if not item_id or not isinstance(item, dict):
+        return
+    for job_id, job in list(jobs.items()):
+        changed = False
+        for res in (job.get("results") or []) if isinstance(job, dict) else []:
+            if isinstance(res, dict) and res.get("vault_item_id") == item_id:
+                if item.get("filename"):
+                    res["filename"] = item["filename"]
+                    res["title"] = item["filename"]
+                if item.get("url"):
+                    res["url"] = item["url"]
+                if item.get("file_path"):
+                    res["vault_file_path"] = item["file_path"]
+                changed = True
+        if changed:
+            try:
+                _save_job(job_id)
+            except OSError as e:
+                logger.warning(f"Could not save job {job_id} after rename: {e}")
 
 
 @app.delete("/api/vault/project/{project_id}")

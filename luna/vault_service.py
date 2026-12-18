@@ -804,6 +804,10 @@ def _classify_storage_bucket(root: str, dirpath: str, filename: str, dir_action_
         return "ig_reels"
     if top == "04-TikTok-Clean":
         return "tt_video"
+    if top == "06-Pinterest":
+        return "pin_video"
+    if top == "07-Threads":
+        return "th_media"
     if top == "05-Audio-MP3" or filename.lower().endswith(".mp3"):
         return "audio_mp3"
     if top == "02-YouTube-Full":
@@ -855,6 +859,8 @@ def get_storage_stats() -> Dict[str, Any]:
         "yt_trim": {"label": "Video Trimmer", "bytes": 0, "files": 0},
         "ig_reels": {"label": "Instagram Reels", "bytes": 0, "files": 0},
         "tt_video": {"label": "TikTok", "bytes": 0, "files": 0},
+        "pin_video": {"label": "Pinterest", "bytes": 0, "files": 0},
+        "th_media": {"label": "Threads", "bytes": 0, "files": 0},
         "audio_mp3": {"label": "Audio MP3", "bytes": 0, "files": 0},
         "other": {"label": "Other Media", "bytes": 0, "files": 0},
     }
