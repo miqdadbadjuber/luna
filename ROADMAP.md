@@ -4,7 +4,7 @@ Release status, planned work, and full release history for Luna. See [README.md]
 
 ## Current release
 
-Latest version: [v3.3.2](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.2) (local media downloader, Full Video Studio, and AI Short Clips workspace). See the [release notes](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.2) for changes.
+Latest version: [v3.3.3](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.3) (local media downloader, Full Video Studio, and AI Short Clips workspace). See the [release notes](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.3) for changes.
 
 ## Planned
 
@@ -12,7 +12,6 @@ Items below are listed by priority rather than tied to fixed version numbers, so
 
 ### Near term
 
-- **Saved Studio presets.** Save and apply reusable look, subtitle style, and export settings from one local JSON file across Studio projects ([#75](https://github.com/miqdadbadjuber/luna/issues/75)).
 - **Long-VOD audio scoring and boundary polish.** Add ranged audio scoring on shortlisted candidates for streams over 2 hours and refine clip start and end boundaries, verified against the `eval/` recall suite.
 
 ### Later
@@ -23,10 +22,11 @@ Items below are listed by priority rather than tied to fixed version numbers, so
 
 ## Release history
 
-All 18 releases, newest first, linked to their [GitHub release notes](https://github.com/miqdadbadjuber/luna/releases).
+All 19 releases, newest first, linked to their [GitHub release notes](https://github.com/miqdadbadjuber/luna/releases).
 
 | Version | Summary |
 |---------|---------|
+| [v3.3.3](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.3) | Saved Studio presets across AI Clipper Studio and Full Video Studio stored in local `studio_presets.json` with Replace/Delete confirmation, Undo support, and storage migration (#82, closes #75). |
 | [v3.3.2](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.2) | Align remaining subtitle style count in `background.js` (#84), add change-aware CI gating with Playwright caching, and isolate macOS installer checks into a dedicated path-scoped workflow. |
 | [v3.3.1](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.1) | Shared per-folder RLock for Vault and Studio `meta.json` mutations (#81), inline Workspace and clip title rename, neutral Light Mode text selection, download vs transcript progress label sync, and 4 subtitle style docs alignment (#83). |
 | [v3.3.0](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.0) | Optional `LUNA_PROXY` (#70), Kick downloads and VOD clipping (#71), livestream signals and Local Whisper device selection (#80), Video Trimmer in Studio (#77), Docker `WITH_MCP` (#73), job concurrency guards (#69), and ZIP cleanup (#79). |
