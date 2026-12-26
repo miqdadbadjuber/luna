@@ -4466,7 +4466,7 @@ async def api_apply_update(req: ApplyUpdateRequest = ApplyUpdateRequest()):
         return dict(_update_state)
 
 
-from . import studio_service
+from . import studio_presets, studio_service
 
 
 # --- Luna Studio (AI Clipper & Full Video — Isolated Page & Non-Destructive APIs) ---
@@ -4518,6 +4518,54 @@ async def api_studio_save(project_id: str, request: Request):
     if saved is None:
         raise HTTPException(status_code=404, detail="Studio project not found")
     return {"status": "saved", "state": saved}
+
+
+@app.get("/api/studio-presets")
+async def api_studio_presets_list(mode: str = "ai_clip"):
+    try:
+        return {"presets": await asyncio.to_thread(studio_presets.list_presets, mode)}
+    except studio_presets.PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except studio_presets.PresetFileError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/studio-presets")
+async def api_studio_presets_save(request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload must be an object")
+    try:
+        preset = await asyncio.to_thread(
+            studio_presets.save_preset,
+            payload.get("mode"),
+            payload.get("name"),
+            payload.get("settings"),
+            payload.get("replace") is True,
+        )
+    except studio_presets.PresetNameTaken as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except studio_presets.PresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (studio_presets.PresetFileError, OSError) as exc:
+        logger.warning("Could not save Studio preset: %s", exc)
+        raise HTTPException(status_code=500, detail="Could not save the preset file")
+    return {"status": "saved", "preset": preset}
+
+
+@app.delete("/api/studio-presets/{preset_id}")
+async def api_studio_presets_delete(preset_id: str):
+    try:
+        deleted = await asyncio.to_thread(studio_presets.delete_preset, preset_id)
+    except (studio_presets.PresetFileError, OSError) as exc:
+        logger.warning("Could not delete Studio preset: %s", exc)
+        raise HTTPException(status_code=500, detail="Could not update the preset file")
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Preset not found")
+    return {"status": "deleted"}
 
 
 @app.post("/api/studio/{project_id}/music")

@@ -62,6 +62,9 @@ ACTION_CATEGORY_MAP = {
 
 WORKSPACE_SUBDIRS = frozenset({*CATEGORY_MAP.values(), "01-AI-Clipper"})
 
+# Saved Studio presets, one file directly under the storage root.
+STUDIO_PRESETS_FILE = "studio_presets.json"
+
 
 def is_temp_job_directory(src_root: str, dirpath: str, filenames) -> bool:
     """Return True for internal temporary job folders so Workspace stats/migrations ignore them."""
@@ -327,12 +330,13 @@ def migrate_storage(old_root: str, new_root: str) -> dict:
                         and not os.path.exists(os.path.join(root_dir, d, "job.json"))
                     )
                 ]
-                continue
-            dirs[:] = [
-                d for d in dirs
-                if not os.path.exists(os.path.join(root_dir, d, "job.json"))
-                and not os.path.exists(os.path.join(root_dir, d, "job.json.tmp"))
-            ]
+                files = [f for f in files if f == STUDIO_PRESETS_FILE]
+            else:
+                dirs[:] = [
+                    d for d in dirs
+                    if not os.path.exists(os.path.join(root_dir, d, "job.json"))
+                    and not os.path.exists(os.path.join(root_dir, d, "job.json.tmp"))
+                ]
             target_dir = new_root if rel == "." else os.path.join(new_root, rel)
             os.makedirs(target_dir, exist_ok=True)
             for f in files:

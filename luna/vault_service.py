@@ -883,7 +883,10 @@ def get_storage_stats() -> Dict[str, Any]:
     dir_action_cache: Dict[str, Any] = {}
 
     _INTERNAL_DIRS = frozenset({"covers", "studio_cache", "studio_assets", "crop_tracks"})
-    _INTERNAL_FILES = frozenset({INDEX_FILE_NAME, "studio_state.json", "transcript.srt", "transcript.words.json"})
+    _INTERNAL_FILES = frozenset({
+        INDEX_FILE_NAME, "studio_state.json", storage_manager.STUDIO_PRESETS_FILE,
+        "transcript.srt", "transcript.words.json",
+    })
 
     if os.path.exists(root):
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):

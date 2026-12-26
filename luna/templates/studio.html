@@ -373,6 +373,51 @@
       opacity: 1;
     }
 
+    /* Saved presets: fully hidden while closed so its input cannot take keyboard focus. */
+    .studio-preset-menu {
+      padding: 6px;
+      visibility: hidden;
+    }
+
+    .studio-preset-menu.is-open {
+      visibility: visible;
+    }
+
+    .studio-preset-row {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .studio-preset-row .studio-select-option {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .studio-preset-delete {
+      height: 26px;
+      min-width: 26px;
+      padding: 0 6px;
+      border-radius: 7px;
+      color: #8a8a8a;
+      font-size: 10.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .studio-preset-delete:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: #ffffff;
+    }
+
+    .studio-preset-delete.is-confirming {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+    }
+
     .studio-translate-btn {
       height: 26px;
       padding: 0 10px;
@@ -2193,6 +2238,27 @@
           <button type="button" onclick="deleteSelectedAudioClip()" class="fv-audio-icon-btn is-danger" data-tooltip="Delete audio" aria-label="Delete audio">
             <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
           </button>
+        </div>
+      </div>
+
+      <!-- Saved presets (both modes, hidden while an audio clip or the Caption tab is open) -->
+      <div id="studioPresetWrap" class="relative shrink-0 pt-2 border-t border-white/[0.06]">
+        <button type="button" id="studioPresetBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="studioPresetMenu"
+          onclick="toggleStudioPresetMenu()" class="studio-select-btn w-full">
+          <span>Presets</span>
+          <svg class="studio-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 6.5L8 10l3.5-3.5"></path>
+          </svg>
+        </button>
+        <div id="studioPresetMenu" role="dialog" aria-label="Studio presets" class="studio-select-menu studio-preset-menu">
+          <div id="studioPresetList" class="max-h-[180px] overflow-y-auto panel-scroll"></div>
+          <form id="studioPresetForm" onsubmit="saveStudioPreset(event)" class="flex items-center gap-1.5 pt-1.5 mt-1.5 border-t border-white/[0.06]">
+            <input id="studioPresetName" type="text" maxlength="40" autocomplete="off" aria-label="Preset name" placeholder="Preset name"
+              oninput="resetStudioPresetForm()"
+              class="flex-1 min-w-0 h-[26px] bg-[#101010] border border-white/[0.07] rounded-lg px-2 text-[11px] text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-white/[0.18]" />
+            <button type="submit" id="btnSaveStudioPreset" class="studio-translate-btn">Save</button>
+          </form>
+          <p id="studioPresetStatus" role="status" class="text-[10.5px] leading-snug px-1 pt-1.5 text-neutral-500"></p>
         </div>
       </div>
     </aside>

@@ -1137,6 +1137,7 @@ function switchRightTab(tab) {
   document.querySelectorAll('.right-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === tab));
   document.getElementById('panelSubtitle').classList.toggle('hidden', tab !== 'subtitle');
   document.getElementById('panelCaption').classList.toggle('hidden', tab !== 'caption');
+  setStudioPresetsVisible(tab === 'subtitle');
 }
 
 function getSizeScale() {
@@ -3474,6 +3475,7 @@ function applyFvRightPanelMode() {
   document.getElementById('fvRightTabs')?.classList.toggle('hidden', audioMode);
   document.getElementById('fvAudioHeader')?.classList.toggle('hidden', !audioMode);
   document.getElementById('panelFvAudio')?.classList.toggle('hidden', !audioMode);
+  setStudioPresetsVisible(!audioMode);
   if (audioMode) {
     document.getElementById('panelFvBasic')?.classList.add('hidden');
     document.getElementById('panelFvSpeed')?.classList.add('hidden');
@@ -3518,6 +3520,7 @@ function switchFvRightTab(tab) {
     document.getElementById('fvRightTabs')?.classList.remove('hidden');
     document.getElementById('fvAudioHeader')?.classList.add('hidden');
     document.getElementById('panelFvAudio')?.classList.add('hidden');
+    setStudioPresetsVisible(true);
     document.querySelectorAll('#audioTrackArea .fv-audio-block').forEach((el) => el.classList.remove('is-selected'));
   }
   document.querySelectorAll('.fv-right-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.fvTab === state.fvRightTab));
@@ -7022,6 +7025,220 @@ document.addEventListener('click', (e) => {
   }
 });
 
+// ---- Saved presets: look and export settings shared by every project ----
+let studioPresets = [];
+let studioPresetReplace = false;
+
+function studioPresetMode() {
+  return isFullVideoMode() ? 'full_video' : 'ai_clip';
+}
+
+function setStudioPresetsVisible(visible) {
+  if (!visible) closeStudioPresetMenu();
+  document.getElementById('studioPresetWrap')?.classList.toggle('hidden', !visible);
+}
+
+function setStudioPresetStatus(text = '', isError = false) {
+  const el = document.getElementById('studioPresetStatus');
+  if (!el) return;
+  el.textContent = text || (isFullVideoMode()
+    ? 'Saves color, aspect ratio, and Smart Audio.'
+    : 'Saves subtitle style, size, and position.');
+  el.classList.toggle('text-red-300', isError);
+  el.classList.toggle('text-neutral-500', !isError);
+}
+
+function resetStudioPresetForm() {
+  studioPresetReplace = false;
+  document.getElementById('btnSaveStudioPreset').textContent = 'Save';
+  setStudioPresetStatus();
+}
+
+function closeStudioPresetMenu() {
+  document.getElementById('studioPresetMenu')?.classList.remove('is-open');
+  document.getElementById('studioPresetBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+async function toggleStudioPresetMenu() {
+  const menu = document.getElementById('studioPresetMenu');
+  if (menu.classList.contains('is-open')) {
+    closeStudioPresetMenu();
+    return;
+  }
+  closeSubTranslateMenu();
+  resetStudioPresetForm();
+  renderStudioPresets();
+  menu.classList.add('is-open');
+  document.getElementById('studioPresetBtn').setAttribute('aria-expanded', 'true');
+  await loadStudioPresets();
+}
+
+async function studioPresetRequest(path, options) {
+  const res = await fetch(`/api/studio-presets${path}`, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(typeof data.detail === 'string' ? data.detail : 'Could not update presets');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function loadStudioPresets() {
+  try {
+    const data = await studioPresetRequest(`?mode=${studioPresetMode()}`);
+    studioPresets = Array.isArray(data.presets) ? data.presets : [];
+    renderStudioPresets();
+  } catch (err) {
+    setStudioPresetStatus(err.message, true);
+  }
+}
+
+function renderStudioPresets() {
+  const list = document.getElementById('studioPresetList');
+  list.replaceChildren();
+  if (!studioPresets.length) {
+    const empty = document.createElement('p');
+    empty.className = 'text-[11px] text-neutral-500 px-1 py-1';
+    empty.textContent = 'No presets yet. Name this look to save it.';
+    list.appendChild(empty);
+    return;
+  }
+  studioPresets.forEach((preset) => {
+    const row = document.createElement('div');
+    row.className = 'studio-preset-row';
+
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.className = 'studio-select-option';
+    apply.setAttribute('aria-label', `Apply preset ${preset.name}`);
+    const name = document.createElement('span');
+    name.className = 'truncate';
+    name.textContent = preset.name;
+    apply.appendChild(name);
+    apply.onclick = () => applyStudioPreset(preset);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    // Reset in place: re-rendering on blur would swallow a click on another row.
+    const resetDelete = () => {
+      del.className = 'studio-preset-delete';
+      del.setAttribute('aria-label', `Delete preset ${preset.name}`);
+      del.innerHTML = '<i data-lucide="trash-2" class="w-3 h-3"></i>';
+      if (window.lucide && del.isConnected) lucide.createIcons({ root: del });
+    };
+    resetDelete();
+    del.onclick = () => {
+      if (del.classList.contains('is-confirming')) {
+        deleteStudioPreset(preset);
+        return;
+      }
+      del.classList.add('is-confirming');
+      del.setAttribute('aria-label', `Confirm deleting preset ${preset.name}`);
+      del.textContent = 'Delete?';
+    };
+    del.onblur = () => {
+      if (del.classList.contains('is-confirming')) resetDelete();
+    };
+
+    row.append(apply, del);
+    list.appendChild(row);
+  });
+  if (window.lucide) lucide.createIcons({ root: list });
+}
+
+function currentStudioPresetSettings() {
+  if (isFullVideoMode()) {
+    const clip = ensureFullVideoDefaults(activeClip());
+    return clip ? { color: clip.color, cropRatio: clip.cropRatio, audioEnhance: clip.audioEnhance } : null;
+  }
+  return {
+    subStyle: state.subStyle,
+    subSize: state.subSize,
+    customScale: state.customScale,
+    subPos: state.subPos,
+    posX: state.posX,
+    posY: state.posY,
+  };
+}
+
+async function saveStudioPreset(ev) {
+  ev.preventDefault();
+  const input = document.getElementById('studioPresetName');
+  const btn = document.getElementById('btnSaveStudioPreset');
+  const name = input.value.trim();
+  const settings = currentStudioPresetSettings();
+  if (btn.disabled) return;
+  if (!name || !settings) {
+    setStudioPresetStatus(name ? 'Open a video first.' : 'Enter a preset name.', true);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await studioPresetRequest('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: studioPresetMode(), name, settings, replace: studioPresetReplace }),
+    });
+    input.value = '';
+    resetStudioPresetForm();
+    showToast(`Preset saved: ${name}`);
+    await loadStudioPresets();
+  } catch (err) {
+    if (err.status === 409) {
+      studioPresetReplace = true;
+      btn.textContent = 'Replace';
+      setStudioPresetStatus(`${err.message}. Replace it?`, true);
+    } else {
+      setStudioPresetStatus(err.message, true);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function applyStudioPreset(preset) {
+  const s = preset.settings || {};
+  if (isFullVideoMode()) {
+    const clip = ensureFullVideoDefaults(activeClip());
+    if (!clip) return;
+    pushFvHistory();
+    clip.color = { ...s.color };
+    clip.cropRatio = s.cropRatio;
+    clip.audioEnhance = { ...s.audioEnhance };
+    ensureFullVideoDefaults(clip);
+    applyStageAspectAndFilters();
+    syncFullVideoPanels();
+  } else {
+    state.customScale = s.customScale;
+    state.posX = s.posX;
+    state.posY = s.posY;
+    setSubStyle(s.subStyle, true);
+    setSubSize(s.subSize, true);
+    setSubPos(s.subPos, true);
+  }
+  scheduleDraftSave();
+  closeStudioPresetMenu();
+  showToast(`Preset applied: ${preset.name}`);
+}
+
+async function deleteStudioPreset(preset) {
+  try {
+    await studioPresetRequest(`/${encodeURIComponent(preset.id)}`, { method: 'DELETE' });
+    showToast(`Preset deleted: ${preset.name}`);
+  } catch (err) {
+    if (err.status !== 404) {
+      setStudioPresetStatus(err.message, true);
+      return;
+    }
+  }
+  await loadStudioPresets();
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('#studioPresetWrap')) closeStudioPresetMenu();
+});
+
 function setTranslateStatus(text, isError = false) {
   const el = document.getElementById('subTranslateStatus');
   if (!el) return;
@@ -7094,6 +7311,12 @@ async function translateStudioCues() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.getElementById('studioPresetMenu')?.classList.contains('is-open')) {
+    e.preventDefault();
+    closeStudioPresetMenu();
+    document.getElementById('studioPresetBtn')?.focus();
+    return;
+  }
   if (e.key === 'Escape' && document.getElementById('subTranslateLangMenu')?.classList.contains('is-open')) {
     e.preventDefault();
     closeSubTranslateMenu();
