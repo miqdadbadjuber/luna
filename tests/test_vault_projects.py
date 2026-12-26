@@ -16,9 +16,13 @@ class TestVaultProjects(unittest.TestCase):
         self.test_dir = tempfile.mkdtemp()
         self.env_patch = patch.dict(os.environ, {"MEDIA_STORAGE_DIR": self.test_dir})
         self.env_patch.start()
+        # Unfinished jobs reserve workspace names, so start without jobs left by other tests.
+        self.jobs_patch = patch.dict(jobs, clear=True)
+        self.jobs_patch.start()
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.jobs_patch.stop()
         self.env_patch.stop()
         if os.path.exists(self.test_dir):
             shutil.rmtree(self.test_dir, ignore_errors=True)
@@ -439,6 +443,87 @@ class TestVaultProjects(unittest.TestCase):
                 "workspace_mode": "existing",
             })
             self.assertEqual(r6.status_code, 200)
+
+    def _prepare_ai_clip_job(self, job_id, workspace_name, barrier):
+        """Register one AI Clipper job and return its request and a fake clip renderer."""
+        from luna import app as app_module
+
+        clip = os.path.join(self.test_dir, f"{job_id}_short_00.mp4")
+        with open(clip, "wb") as f:
+            f.write(job_id.encode("utf-8"))
+
+        def fake_generate(*_args, **_kwargs):
+            barrier.wait(timeout=10)
+            return {"shorts": [{"clip_url": clip, "title": job_id, "score": 90}], "title": job_id}
+
+        jobs[job_id] = {
+            "id": job_id, "status": "queued", "stage": "queued", "progress": 0.0,
+            "logs": [], "cancelled": False, "workspace_name": workspace_name,
+        }
+        req = app_module.ProcessRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            action="type_yt_ai_clip",
+            workspace_name=workspace_name,
+        )
+        return req, fake_generate
+
+    def test_unnamed_jobs_started_together_get_different_workspaces(self):
+        """A default name already promised to a running job must not be handed out again."""
+        with patch("luna.app._worker_process"), \
+                patch("luna.app.external_url_problem", return_value=None):
+            names = []
+            for _ in range(2):
+                res = self.client.post("/api/process", json={
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "action": "ai_clip",
+                    "zero_api": True,
+                })
+                self.assertEqual(res.status_code, 200)
+                names.append(jobs[res.json()["job_id"]]["workspace_name"])
+            next_index = self.client.get("/api/vault/projects").json()["next_workspace_index"]
+        self.assertEqual(names, ["Workspace 01", "Workspace 02"])
+        self.assertEqual(next_index, 3)
+
+    def test_finished_ai_clip_job_keeps_its_clips_when_the_name_was_taken(self):
+        """The second job saves to "name (2)", even when both reach the save step together."""
+        import threading
+        from luna import app as app_module
+
+        barrier = threading.Barrier(2)
+        fakes = {}
+        out_dir = os.path.join(self.test_dir, "job-output")
+        with patch.object(app_module, "OUTPUT_DIR", out_dir):
+            reqs = {}
+            for job_id in ("job_a", "job_b"):
+                reqs[job_id], fakes[job_id] = self._prepare_ai_clip_job(job_id, "Same Title", barrier)
+            by_thread = {}
+
+            def generate(*args, **kwargs):
+                return fakes[by_thread[threading.get_ident()]](*args, **kwargs)
+
+            def work(job_id):
+                by_thread[threading.get_ident()] = job_id
+                app_module._worker_process(job_id, reqs[job_id])
+
+            with patch.object(app_module, "generate_shorts", side_effect=generate):
+                threads = [threading.Thread(target=work, args=(j,)) for j in reqs]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=20)
+            states = {job_id: dict(jobs[job_id]) for job_id in reqs}
+
+        self.assertEqual({s["status"] for s in states.values()}, {"completed"})
+        self.assertEqual({s["workspace_name"] for s in states.values()}, {"Same Title", "Same Title (2)"})
+        projects = {p["workspace_name"]: p for p in vault_service.list_vault_projects()}
+        self.assertEqual(set(projects), {"Same Title", "Same Title (2)"})
+        for job_id, state in states.items():
+            project = projects[state["workspace_name"]]
+            self.assertEqual(project["project_id"], state["project_id"])
+            self.assertEqual([f["title"] for f in project["files"]], [job_id])
+            self.assertTrue(os.path.isfile(project["files"][0]["file_path"]))
+            self.assertIn(f"Saved to Workspace ({state['workspace_name']}).", state["logs"])
+
 
 
 if __name__ == "__main__":

@@ -2047,6 +2047,28 @@ def validate_workspace_assignment(
     return matched
 
 
+def _active_workspace_names() -> List[str]:
+    """Workspace names promised to jobs that are still queued or running."""
+    return [
+        str(job.get("workspace_name") or "")
+        for job in list(jobs.values())
+        if job.get("status") in ("queued", "processing")
+    ]
+
+
+def _free_workspace_name(name: str, projects: List[Dict[str, Any]]) -> str:
+    """Return the first unused "name (2)", "name (3)"... variant."""
+    taken = {(p.get("workspace_name") or "").strip().lower() for p in projects}
+    counter = 2
+    while f"{name} ({counter})".lower() in taken:
+        counter += 1
+    return f"{name} ({counter})"
+
+
+# Picking a free name and writing its meta.json must not interleave between two jobs.
+_VAULT_SAVE_LOCK = threading.Lock()
+
+
 def _save_project_to_vault(
     workspace_name: str,
     action: str,
@@ -2063,25 +2085,35 @@ def _save_project_to_vault(
     framing_mode: Optional[str] = None,
     hook_5s: Optional[bool] = None,
     burn_captions: Optional[bool] = None,
+    rename_if_taken: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Save all generated media files for a workspace into its dedicated folder,
     and persist project metadata with file list in meta.json.
     Only merges into an existing workspace when both share the exact same type bucket
-    (and never merges AI Clipper runs into existing workspaces).
+    (and never merges AI Clipper runs into existing workspaces). A name conflict raises
+    ValueError; with rename_if_taken the files go to a new "name (2)" workspace instead,
+    so a finished job does not lose its result to a name taken while it ran.
     """
     if not files_to_save:
         return None
+    _VAULT_SAVE_LOCK.acquire()
     try:
         ws_name = (workspace_name or "Workspace 01").strip()
 
         # Check existing projects and enforce strict type isolation & AI Clipper new-only rule
         all_existing_projects = list_vault_projects()
-        matched_proj = validate_workspace_assignment(
-            action=action,
-            workspace_name=ws_name,
-            existing_projects=all_existing_projects,
-        )
+        try:
+            matched_proj = validate_workspace_assignment(
+                action=action,
+                workspace_name=ws_name,
+                existing_projects=all_existing_projects,
+            )
+        except ValueError:
+            if not rename_if_taken:
+                raise
+            matched_proj = None
+            ws_name = _free_workspace_name(ws_name, all_existing_projects)
 
         if matched_proj and matched_proj.get("folder_path") and os.path.exists(matched_proj.get("folder_path")):
             target_vault_dir = matched_proj["folder_path"]
@@ -2315,6 +2347,8 @@ def _save_project_to_vault(
     except Exception as e:
         print(f"[Vault Project Save Error] {e}", flush=True)
         raise
+    finally:
+        _VAULT_SAVE_LOCK.release()
 
 
 def _repoint_results_to_vault(job_id: str, saved_proj: Optional[Dict[str, Any]]) -> bool:
@@ -2705,6 +2739,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform=platform if platform != "unknown" else "youtube",
                     source_title=source_title,
@@ -2725,7 +2760,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
-                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({jobs[job_id].get('workspace_name') or ws_name}).")
             except Exception as v_err:
                 print(f"[Vault AI Clips Error] {v_err}", flush=True)
                 jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
@@ -2788,6 +2823,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
             try:
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform="kick" if platform == "kick" else "youtube",
                     source_title=filename,
@@ -2807,7 +2843,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
-                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({jobs[job_id].get('workspace_name') or ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
                 jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
@@ -2843,6 +2879,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
             try:
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform="instagram",
                     source_title=filename,
@@ -2854,7 +2891,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
-                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({jobs[job_id].get('workspace_name') or ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
                 jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
@@ -2890,6 +2927,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
             try:
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform="tiktok",
                     source_title=filename,
@@ -2901,7 +2939,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
-                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({jobs[job_id].get('workspace_name') or ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
                 jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
@@ -2962,6 +3000,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
             try:
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform=platform if platform != "unknown" else "youtube",
                     source_title=filename,
@@ -2979,7 +3018,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
-                jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
+                jobs[job_id]["logs"].append(f"Saved to Workspace ({jobs[job_id].get('workspace_name') or ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
                 jobs[job_id]["logs"].append(f"Workspace warning: {v_err}")
@@ -3112,6 +3151,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
             try:
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
+                    rename_if_taken=True,
                     action=action,
                     platform="youtube",
                     source_title=title,
@@ -3126,7 +3166,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     if _repoint_results_to_vault(job_id, saved_proj):
                         vault_saved = True
                 jobs[job_id]["logs"].append(
-                    f"Saved to Trim Workspace: {ws_name} ({len(files_to_save)} clip(s))."
+                    f"Saved to Trim Workspace: {jobs[job_id].get('workspace_name') or ws_name} ({len(files_to_save)} clip(s))."
                 )
             except Exception as v_err:
                 print(f"[Vault Trimmer Error] {v_err}", flush=True)
@@ -3279,7 +3319,7 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
     if not resolved_ws_name:
         if req.workspace_mode == "existing":
             raise HTTPException(status_code=400, detail="Select an existing workspace to continue.")
-        resolved_ws_name = f"Workspace {get_next_workspace_index():02d}"
+        resolved_ws_name = f"Workspace {get_next_workspace_index(_active_workspace_names()):02d}"
         req = req.model_copy(update={"workspace_name": resolved_ws_name})
 
     try:
@@ -3605,7 +3645,7 @@ async def api_get_vault():
 async def api_get_vault_projects():
     projects = await asyncio.to_thread(list_vault_projects)
     stats = await asyncio.to_thread(get_storage_stats)
-    next_index = await asyncio.to_thread(get_next_workspace_index)
+    next_index = await asyncio.to_thread(get_next_workspace_index, _active_workspace_names())
     return {
         "projects": projects,
         "stats": stats,
