@@ -10,7 +10,7 @@ import os
 import shutil
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import re
 import urllib.parse
@@ -424,13 +424,16 @@ def delete_vault_project(project_id: str) -> str:
     return "not_found"
 
 
-def get_next_workspace_index() -> int:
-    """Calculate the next workspace sequence number (e.g. Workspace 01 -> 2)."""
-    projects = list_vault_projects()
+def get_next_workspace_index(reserved_names: Iterable[str] = ()) -> int:
+    """Calculate the next workspace sequence number (e.g. Workspace 01 -> 2).
+
+    ``reserved_names`` are names already promised to jobs that have not saved yet.
+    """
+    names = [p.get("workspace_name") or "" for p in list_vault_projects()]
+    names.extend(reserved_names)
     max_idx = 0
     pattern = re.compile(r"Workspace\s*(\d+)", re.IGNORECASE)
-    for p in projects:
-        ws_name = p.get("workspace_name", "")
+    for ws_name in names:
         match = pattern.search(ws_name)
         if match:
             try:
