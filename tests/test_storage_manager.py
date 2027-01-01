@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from luna import storage_manager
+from luna import storage_manager, vault_service
 
 
 class TestStorageManager(unittest.TestCase):
@@ -172,6 +172,178 @@ class TestStorageManager(unittest.TestCase):
             expected_dir = os.path.join(os.path.abspath(custom_vault), "custom_action")
             self.assertEqual(cat_dir, expected_dir)
             self.assertTrue(os.path.isdir(cat_dir))
+
+
+class TestMigrateStorageCollisions(unittest.TestCase):
+    """Two storage folders can each hold a "Workspace 01"; moving one must keep both."""
+
+    WS = os.path.join("01-AI-Clips", "Workspace 01")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.old = os.path.join(tmp.name, "old")
+        self.new = os.path.join(tmp.name, "new")
+        for patcher in (
+            patch.object(storage_manager, "FALLBACK_PATH", os.path.join(tmp.name, "output")),
+            patch.dict(os.environ, {"MEDIA_STORAGE_DIR": self.new}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        storage_manager.invalidate_storage_root_cache()
+        self.addCleanup(storage_manager.invalidate_storage_root_cache)
+
+    def _write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def _read(self, *parts):
+        with open(os.path.join(*parts), "rb") as f:
+            return f.read()
+
+    def _workspace(self, root, project_id, clip, rel=WS, name=None):
+        folder = os.path.join(root, rel)
+        url = "/media-vault/" + rel.replace(os.sep, "/").replace(" ", "%20")
+        clip_path = self._write(os.path.join(folder, "short_00.mp4"), clip)
+        cover = self._write(os.path.join(folder, "covers", "c.jpg"), b"cover " + clip)
+        vault_service.save_project_metadata(folder, {
+            "project_id": project_id,
+            "workspace_name": name or os.path.basename(rel),
+            "folder_path": folder,
+            "files": [{
+                "id": f"clip_{project_id}",
+                "filename": "short_00.mp4",
+                "file_path": clip_path,
+                "url": f"{url}/short_00.mp4",
+                "thumbnail": f"{url}/covers/c.jpg",
+                "thumbnail_path": cover,
+            }],
+        })
+        return folder
+
+    def _projects(self):
+        return {p["project_id"]: p for p in vault_service.list_vault_projects()}
+
+    def test_workspaces_with_the_same_name_are_kept_apart(self):
+        for clip in (b"video-two", b"video-two, longer"):
+            with self.subTest(clip=clip):
+                shutil.rmtree(self.new, ignore_errors=True)
+                self._workspace(self.new, "proj_b", b"video-one")
+                self._workspace(self.old, "proj_a", clip)
+
+                result = storage_manager.migrate_storage(self.old, self.new)
+
+                self.assertEqual((result["status"], result["failed_count"]), ("success", 0))
+                self.assertEqual(result["renamed"], [{"from": self.WS, "to": f"{self.WS} (2)"}])
+                self.assertEqual(self._read(self.new, self.WS, "short_00.mp4"), b"video-one")
+                self.assertFalse(os.path.exists(os.path.join(self.old, self.WS)))
+
+                projects = self._projects()
+                self.assertEqual(projects["proj_b"]["workspace_name"], "Workspace 01")
+                moved, folder = projects["proj_a"], os.path.join(self.new, f"{self.WS} (2)")
+                self.assertEqual(moved["workspace_name"], "Workspace 01 (2)")
+                self.assertEqual(moved["folder_path"], folder)
+                record = moved["files"][0]
+                self.assertEqual(record["file_path"], os.path.join(folder, "short_00.mp4"))
+                self.assertEqual(self._read(record["file_path"]), clip)
+                self.assertEqual(self._read(record["thumbnail_path"]), b"cover " + clip)
+                url = "/media-vault/01-AI-Clips/Workspace%2001%20%282%29"
+                self.assertEqual(record["url"], f"{url}/short_00.mp4")
+                self.assertEqual(record["thumbnail"], f"{url}/covers/c.jpg")
+
+    def test_deleting_the_renamed_workspace_leaves_the_other_one(self):
+        self._workspace(self.new, "proj_b", b"video-one")
+        self._workspace(self.old, "proj_a", b"video-two")
+        storage_manager.migrate_storage(self.old, self.new)
+        self.assertEqual(vault_service.delete_vault_project("proj_a"), "deleted")
+        self.assertEqual(self._read(self.new, self.WS, "short_00.mp4"), b"video-one")
+        self.assertEqual(list(self._projects()), ["proj_b"])
+
+    def test_a_number_used_in_either_folder_is_skipped(self):
+        self._workspace(self.new, "proj_b", b"video-one")
+        self._workspace(self.new, "proj_c", b"video-c", rel=f"{self.WS} (2)")
+        self._workspace(self.old, "proj_a", b"video-two")
+        self._workspace(self.old, "proj_d", b"video-d", rel=f"{self.WS} (3)")
+        storage_manager.migrate_storage(self.old, self.new)
+        names = {pid: p["workspace_name"] for pid, p in self._projects().items()}
+        self.assertEqual(names, {
+            "proj_b": "Workspace 01",
+            "proj_c": "Workspace 01 (2)",
+            "proj_d": "Workspace 01 (3)",
+            "proj_a": "Workspace 01 (4)",
+        })
+
+    def test_a_free_custom_name_is_kept(self):
+        self._workspace(self.new, "proj_b", b"video-one")
+        self._workspace(self.old, "proj_a", b"video-two", name="Podcast")
+        storage_manager.migrate_storage(self.old, self.new)
+        moved = self._projects()["proj_a"]
+        self.assertEqual(moved["workspace_name"], "Podcast")
+        self.assertEqual(moved["folder_path"], os.path.join(self.new, f"{self.WS} (2)"))
+
+    def test_the_shared_output_folder_cannot_collide_either(self):
+        self._workspace(self.old, "proj_a", b"video-one")
+        self._workspace(storage_manager.FALLBACK_PATH, "proj_f", b"video-two")
+        result = storage_manager.migrate_storage(self.old, self.new)
+        self.assertEqual(result["status"], "success")
+        names = {pid: p["workspace_name"] for pid, p in self._projects().items()}
+        self.assertEqual(names, {"proj_a": "Workspace 01", "proj_f": "Workspace 01 (2)"})
+
+    def test_legacy_ids_do_not_make_two_workspaces_the_same(self):
+        # Hashed from the relative path, so both folders produce the same one.
+        self._workspace(self.new, "proj_leg_12345678", b"video-one")
+        self._workspace(self.old, "proj_leg_12345678", b"video-two")
+        storage_manager.migrate_storage(self.old, self.new)
+        projects = self._projects()
+        self.assertEqual(len(projects), 2)
+        self.assertEqual({p["workspace_name"] for p in projects.values()}, {"Workspace 01", "Workspace 01 (2)"})
+
+    def test_an_interrupted_move_is_finished_in_the_same_folder(self):
+        for taken, target in ((False, self.WS), (True, f"{self.WS} (2)")):
+            with self.subTest(taken=taken):
+                shutil.rmtree(self.new, ignore_errors=True)
+                if taken:
+                    self._workspace(self.new, "proj_b", b"video-one")
+                self._workspace(self.old, "proj_a", b"video-two")
+                real_copy = shutil.copy2
+
+                def fail_on_meta(src, dst, *args, **kwargs):
+                    if os.path.basename(src) == "meta.json":
+                        raise OSError("disk full")
+                    return real_copy(src, dst, *args, **kwargs)
+
+                with patch("shutil.copy2", fail_on_meta):
+                    first = storage_manager.migrate_storage(self.old, self.new)
+                self.assertEqual((first["status"], first["failed_count"]), ("partial", 1))
+
+                self.assertEqual(storage_manager.migrate_storage(self.old, self.new)["status"], "success")
+                moved = self._projects()["proj_a"]
+                self.assertEqual(moved["folder_path"], os.path.join(self.new, target))
+                self.assertEqual(self._read(moved["files"][0]["file_path"]), b"video-two")
+
+    def test_an_unreadable_file_is_kept_and_does_not_stop_the_move(self):
+        name = os.path.join("05-Audio-MP3", "song.mp3")
+        self._write(os.path.join(self.new, name), b"song-a")
+        source = self._write(os.path.join(self.old, name), b"song-a")
+        self._workspace(self.old, "proj_a", b"video-one")
+        with patch("filecmp.cmp", side_effect=PermissionError("locked")):
+            result = storage_manager.migrate_storage(self.old, self.new)
+        self.assertEqual((result["status"], result["failed_count"]), ("partial", 1))
+        self.assertTrue(os.path.exists(source))
+        self.assertIn("proj_a", self._projects())
+
+    def test_only_identical_loose_files_count_as_duplicates(self):
+        name = os.path.join("05-Audio-MP3", "song.mp3")
+        for old_data, status in ((b"song-b", "partial"), (b"song-a", "success")):
+            with self.subTest(status=status):
+                self._write(os.path.join(self.new, name), b"song-a")
+                source = self._write(os.path.join(self.old, name), old_data)
+                result = storage_manager.migrate_storage(self.old, self.new)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(self._read(self.new, name), b"song-a")
+                self.assertEqual(os.path.exists(source), status == "partial")
 
 
 if __name__ == "__main__":

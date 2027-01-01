@@ -7303,6 +7303,20 @@ async function loadSettingsData() {
   }
 }
 
+// A partial move leaves files behind in the old folder, so say so until the user dismisses it.
+function showMigrationWarning(migrated) {
+  if (!migrated || migrated.status !== 'partial') return;
+  const failed = Array.isArray(migrated.failed) ? migrated.failed : [];
+  const count = migrated.failed_count || failed.length;
+  lunaToast.add({
+    type: 'warning',
+    priority: 'high',
+    timeout: 0,
+    title: 'Some files were not moved',
+    description: `${count} ${count === 1 ? 'file is' : 'files are'} still in the old folder. First one: ${failed[0] || 'unknown'}`,
+  });
+}
+
 async function saveSettings() {
   const storageInput = document.getElementById('inputStorage');
   if (!storageInput || !storageInput.value.trim()) {
@@ -7406,6 +7420,7 @@ async function saveSettings() {
     } else {
       showToast('Settings saved successfully');
     }
+    showMigrationWarning(data.migrated);
 
     if (data.stats) {
       const filesEl = document.getElementById('settingsTotalFiles');
@@ -7915,6 +7930,7 @@ async function browseStorageFolder() {
             ? `Workspace media moved to ${newPath} (${migratedCount} files)`
             : `Workspace folder updated to ${newPath}`
         );
+        showMigrationWarning(saveResult.migrated);
 
         // Sync the Media Vault list.
         if (typeof loadVaultItems === 'function') loadVaultItems();

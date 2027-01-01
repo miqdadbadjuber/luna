@@ -169,6 +169,24 @@ class BrowserSmokeTest(unittest.TestCase):
             self.assertIn("LOCAL_TRANSCRIBE_PROVIDER=gemini", f.read())
         self.assertEqual(self.errors, [])
 
+    def test_a_partial_storage_move_warns_until_dismissed(self):
+        self._open()
+        self._open_settings("storage", wait_for_get=True)
+        self.page.route("**/api/settings/browse-folder", lambda r: r.fulfill(json={"path": "/new"}))
+        self.page.route("**/api/settings", lambda r: r.fulfill(json={
+            "status": "saved", "storage_dir": "/new",
+            "migrated": {"migrated_files": 3, "status": "partial", "failed_count": 2,
+                         "failed": ["/old/a.mp4: locked", "/old/b.mp4: locked"]}}))
+        self.page.click("#btnBrowseFolder")
+        warning = self.page.locator(".luna-toast-card[data-type='warning']")
+        expect(warning).to_contain_text("2 files are still in the old folder")
+        expect(warning).to_contain_text("/old/a.mp4")
+        self.page.wait_for_timeout(5000)  # longer than any timed toast
+        expect(warning).to_be_visible()
+        warning.locator(".luna-toast-close").click()
+        expect(warning).to_have_count(0)
+        self.assertEqual(self.errors, [])
+
     def test_a_completed_job_shows_its_result(self):
         self._stub_job({"status": "completed", "stage": "done", "progress": 100.0, "workspace_name": "Workspace 01",
                         "results": [{"type": "video", "title": "clip.mp4", "filename": "clip.mp4",
